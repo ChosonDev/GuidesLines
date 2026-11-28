@@ -109,7 +109,7 @@ func start():
 		if self.Global.API and self.Global.API.has("Logger"):
 			LOGGER = self.Global.API.Logger.for_class(CLASS_NAME)
 			
-			LOGGER.info("Mod starting - version 2.4.9")
+			LOGGER.info("Mod starting - version 2.5.0")
 			LOGGER.debug("Registered with _Lib successfully")
 			
 			# Register UpdateChecker for automatic update notifications
@@ -270,13 +270,14 @@ func update(_delta):
 		Global.Editor.Toolset.Quickswitch("GuidesLinesTool")
 
 	# Hotkey to toggle Delete Mode
-	if tool_created and guides_tool and not editing_template_text and Input.is_action_just_released("guideslines_toggle_delete_mode", true):
+	var action_modes_locked = guides_tool != null and guides_tool.ui != null and guides_tool.ui.is_action_modes_locked()
+	if tool_created and guides_tool and not editing_template_text and not action_modes_locked and Input.is_action_just_released("guideslines_toggle_delete_mode", true):
 		var new_state = not guides_tool.delete_mode
 		guides_tool.set_delete_mode(new_state)
 
 
 	# Hotkey to toggle Move Mode
-	if tool_created and guides_tool and not editing_template_text and Input.is_action_just_released("guideslines_toggle_move_mode", true):
+	if tool_created and guides_tool and not editing_template_text and not action_modes_locked and Input.is_action_just_released("guideslines_toggle_move_mode", true):
 		var new_state = not guides_tool.move_mode
 		guides_tool.set_move_mode(new_state)
 

@@ -170,7 +170,7 @@ func _init(mod):
 func Enable():
 	is_enabled = true
 	if ui:
-		ui.update_overlap_panel_state()
+		ui.update_ui_checkboxes_state()
 	if LOGGER:
 		LOGGER.info("Guide Markers tool ENABLED")
 
@@ -1205,6 +1205,8 @@ func set_delete_mode(enabled):
 	if enabled and template_capture_mode:
 		cancel_template_capture()
 	update_ui_checkboxes_state()
+	if parent_mod and parent_mod.guides_lines_api:
+		parent_mod.guides_lines_api._notify_action_mode_changed("delete" if delete_mode else ("move" if move_mode else "place"))
 	# Force overlay update to hide/show preview
 	if overlay:
 		overlay.update()
@@ -1224,6 +1226,8 @@ func set_move_mode(enabled: bool):
 	if enabled and template_capture_mode:
 		cancel_template_capture()
 	update_ui_checkboxes_state()
+	if parent_mod and parent_mod.guides_lines_api:
+		parent_mod.guides_lines_api._notify_action_mode_changed("delete" if delete_mode else ("move" if move_mode else "place"))
 	if overlay:
 		overlay.update()
 
@@ -2181,6 +2185,8 @@ func set_marker_type(marker_type):
 	load_type_settings(marker_type)
 	if ui: ui.sync_type_selector_to_active_type()
 	if overlay: overlay.update()
+	if parent_mod and parent_mod.guides_lines_api:
+		parent_mod.guides_lines_api._notify_marker_type_changed(active_marker_type)
 	if LOGGER: LOGGER.debug("Marker type changed to: %s" % marker_type)
 
 func set_shape_mode(mode: String):
@@ -2209,6 +2215,8 @@ func set_shape_mode(mode: String):
 	# Update button pressed states
 	if ui:
 		ui._update_shape_mode_buttons(mode)
+	if parent_mod and parent_mod.guides_lines_api:
+		parent_mod.guides_lines_api._notify_overlap_mode_changed(mode)
 
 	if LOGGER:
 		LOGGER.info("Shape interaction mode changed to: %s" % [mode])

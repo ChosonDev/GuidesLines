@@ -5,6 +5,45 @@ All notable changes to the Guides Lines mod will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] — 2026-11-28
+
+### Added
+
+- **Floating Top-Bar External Control API (`GuidesLinesApi`)** allowing third-party mods to
+  reuse and customize GuidesLines' two-row top-center toolbar while `GuidesLinesTool` is
+  inactive:
+  - `acquire_top_bar(owner_id, config)`, `update_top_bar(owner_id, config)`,
+    `release_top_bar(owner_id)`, `get_top_bar_owner()`, and `is_mouse_over_top_bar()`.
+  - Config options: `disabled_marker_types`, `hidden_marker_types`, `disable_action_modes`,
+    `disabled_action_modes`, `hidden_action_modes`, `disabled_overlap_modes`,
+    `hidden_overlap_modes`, `hidden_sections` (`"marker_types"`, `"action_modes"`,
+    `"overlap"`, `"settings"` with automatic separator hiding), `disable_template_capture`,
+    `overlap_enabled_marker_types`, `marker_type_tooltips` (restored automatically on
+    release or tool activation), and `custom_settings_panels` (caller retains node
+    ownership; GuidesLines detaches without freeing).
+  - External overrides automatically suspend when the user activates `GuidesLinesTool`,
+    and `Ctrl+D` / `Ctrl+M` hotkeys are suppressed while action modes are locked externally.
+- **Symmetrical Mode & Wheel Placement API (`GuidesLinesApi`)**:
+  - `get_marker_type()` / `set_marker_type(marker_type)` + signal `marker_type_changed(marker_type)`.
+  - `get_action_mode()` / `set_action_mode(mode)` + signal `action_mode_changed(mode)`.
+  - `get_overlap_mode()` / `set_overlap_mode(mode)` + signal `overlap_mode_changed(mode)`.
+  - Signal `top_bar_owner_changed(owner_id)` for multi-mod ownership handoff.
+  - `adjust_placement_with_wheel(direction, alt_held)` to adjust active `Line` (angle),
+    `Shape` (`Radius`/`Side`/`Spiral` + `Angle`), and `Template` (`Scale %` + `Rot`)
+    parameters directly and keep top-bar spinboxes synchronized.
+- **Marker Context Menu API (`GuidesLinesApi` + `MarkerContextMenu`)**:
+  - `open_marker_context_menu(world_position, screen_position, options)`,
+    `close_marker_context_menu()`, `is_marker_context_menu_open()`, and signal
+    `context_menu_action(action_id, marker, world_position)`.
+  - Supports filtering built-in actions (`actions`, `disabled_actions`), restricting marker
+    types (`allowed_marker_types`), respecting/overriding marker visibility, and appending
+    caller-defined `custom_items`. `Pick Settings`, `Save as Template`, `Apply Active Color`,
+    and `Delete` work while `GuidesLinesTool` is inactive; `Move` and `Duplicate` are
+    automatically disabled in external mode.
+- Unit tests in `tests/unit/test_top_bar_api.gd` covering external top-bar sessions,
+  visibility/disable options, custom tooltips, wheel synchronization, and the context menu
+  API.
+
 ## [2.4.9] — 2026-11-28
 
 ### Added

@@ -1,16 +1,15 @@
 # GuidesLines - Dungeondraft Mod
 
-**Version:** 2.4.9
+**Version:** 2.5.0
 **Compatible with:** Dungeondraft 1.1.1.1 and later  
 **Requires:** _Lib-1.2.0
 
 Advanced guide system with fully customizable markers for precise map alignment and composition.
 
-### What's New in 2.4.9
+### What's New in 2.5.0
 
-- **Top-center floating toolbar**: Marker type selection (`Line`, `Shape`, `Path`, `Fill`, `Template`) with monochrome icons, unified `Place | Move | Delete` switcher, and always-visible `Overlap Mode` buttons (disabled when inapplicable) now sit centered above the canvas, with a second context row holding compact single-row settings for the active tool (including single-row `Spiral` controls, `Fill`, and `Template`).
-- **Streamlined left tool panel**: Reorganized into clean card sections (`Marker Style`, `Map Display`, `Guide Overlays`, `Cleanup`), with `Guide Overlays` (`Proximity Cross`, `Vertical Center`, `Horizontal Center`, `Grid Coordinates`) synced two-way with `ModConfig` and persisted across sessions.
-- **Expanded marker context menu**: Right-clicking a marker now shows a target header (`<Type> #<ID>`) and adds `Duplicate` (click-to-place with undo/redo), `Pick Settings`, `Apply Active Color` (undoable), and `Save as Template`. Optional UnofficialPatch `SelectTool` integration exposes `Move`, `Duplicate`, `Save as Template`, `Pick Settings`, and `Delete`.
+- **External Top-Bar Control API (`GuidesLinesApi`)**: Third-party mods can now acquire and customize GuidesLines' floating top-center toolbar (`acquire_top_bar`, `update_top_bar`, `release_top_bar`, `get_top_bar_owner`, `is_mouse_over_top_bar`) — disabling or hiding specific sections/buttons, overriding tooltips, and mounting custom Row 2 settings panels without transferring node ownership.
+- **Mode, Wheel & Context Menu API**: Symmetrical getters/setters and signals for marker types, action modes (`place`/`move`/`delete`), overlap modes, and top-bar ownership; `adjust_placement_with_wheel(direction, alt_held)` for synchronized `Line`/`Shape`/`Template` wheel adjustments; and `open_marker_context_menu()` with filtered built-in actions and custom mod items.
 
 ---
 
@@ -180,7 +179,7 @@ Groups are saved with their map; there are no persistent group links after place
 ### Verification
 
 1. Launch Dungeondraft
-2. Check **Mods** menu → **Mod Versions** — should show "Guide Markers v2.4.9"
+2. Check **Mods** menu → **Mod Versions** — should show "Guide Markers v2.5.0"
 3. Create/open a map
 4. Select **Design** category → **Guide Markers** tool (or press **`9`**)
 5. Top-center floating bar should display marker type icons, `Place | Move | Delete`, `Overlap Mode`, and active tool settings; the left panel shows `Marker Style`, `Map Display`, `Guide Overlays`, and `Cleanup`
@@ -577,11 +576,42 @@ Line/Path accept Normal only. Invalid input returns `{}` before mutation.
 Use `begin_history_capture()` / `end_history_capture()` around sequential edits
 when another mod owns the compound undo action. Room Builder demonstrates this.
 
+**Top-Bar, Mode, Wheel & Context Menu Integration (v2.5.0+):**
+
+```gdscript
+# Acquire and customize the floating top-center toolbar while your tool is active
+gl.acquire_top_bar("Author.MyMod", {
+    "disabled_marker_types": ["Line", "Path"],
+    "disable_action_modes": true,
+    "disabled_overlap_modes": ["cut"],
+    "hidden_sections": [], # optional: "marker_types", "action_modes", "overlap", "settings"
+    "marker_type_tooltips": {"Fill": "Custom Fill Mode"},
+    "custom_settings_panels": {"Fill": my_custom_control},
+})
+gl.set_marker_type("Shape")
+gl.set_overlap_mode("merge")
+gl.adjust_placement_with_wheel(1, true) # Alt+Wheel size/scale or Wheel rotation
+
+# Open the marker context menu with filtered built-in actions and optional custom items
+gl.open_marker_context_menu(world_pos, screen_pos, {
+    "actions": ["pick_settings", "save_template", "delete"],
+    "custom_items": [{"id": "my_action", "label": "My Custom Action"}],
+})
+
+# Release when your tool deactivates (custom controls are detached, not freed)
+gl.release_top_bar("Author.MyMod")
+```
+
 **Signals:**
 
 ```gdscript
-gl.connect("marker_placed", self, "_on_marker_placed")  # (marker_id, position)
-gl.connect("marker_deleted", self, "_on_marker_deleted") # (marker_id)
+gl.connect("marker_placed", self, "_on_marker_placed")           # (marker_id, position)
+gl.connect("marker_deleted", self, "_on_marker_deleted")         # (marker_id)
+gl.connect("marker_type_changed", self, "_on_marker_type")       # (marker_type)
+gl.connect("action_mode_changed", self, "_on_action_mode")       # (mode)
+gl.connect("overlap_mode_changed", self, "_on_overlap_mode")     # (mode)
+gl.connect("top_bar_owner_changed", self, "_on_top_bar_owner")   # (owner_id)
+gl.connect("context_menu_action", self, "_on_context_menu")      # (action_id, marker, world_pos)
 ```
 
 ---
@@ -820,7 +850,14 @@ Markers stored in map file under `guide_markers` key:
 
 ## Version History
 
-### v2.4.9 (Current) — 2026-11-28
+### v2.5.0 (Current) — 2026-11-28
+
+- **Floating Top-Bar External Control API**: `acquire_top_bar()`, `update_top_bar()`, `release_top_bar()`, `get_top_bar_owner()`, and `is_mouse_over_top_bar()` with granular section/button disabling and hiding, custom tooltips, custom Row 2 settings panels, automatic suspension on `GuidesLinesTool` activation, and `Ctrl+D`/`Ctrl+M` hotkey gating when action modes are locked.
+- **Symmetrical Mode & Wheel Placement API**: `get_marker_type()`/`set_marker_type()`, `get_action_mode()`/`set_action_mode()`, `get_overlap_mode()`/`set_overlap_mode()`, `adjust_placement_with_wheel()` (for `Line`, `Shape`, and `Template`), plus signals `marker_type_changed`, `action_mode_changed`, `overlap_mode_changed`, and `top_bar_owner_changed`.
+- **Marker Context Menu API**: `open_marker_context_menu()`, `close_marker_context_menu()`, `is_marker_context_menu_open()`, and `context_menu_action` signal supporting filtered built-in actions, marker type filters, and custom mod items.
+- Fixed `MarkerContextMenu` header item ID collision (`HEADER = 999` instead of `-1`).
+
+### v2.4.9 — 2026-11-28
 
 - Floating top-center two-row toolbar over the canvas: icon-only marker type selector (`Line`, `Shape`, `Path`, `Fill`, `Template`), unified `Place | Move | Delete` switcher, always-visible `Overlap Mode` bar (disabled when inapplicable), and compact single-row context settings for all five marker types (including single-row `Spiral` controls).
 - Reorganized left tool panel into styled card sections (`Marker Style`, `Map Display`, `Guide Overlays`, `Cleanup`) with two-way `ModConfig` sync and session persistence for `Guide Overlays`.

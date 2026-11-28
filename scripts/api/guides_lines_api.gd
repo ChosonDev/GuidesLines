@@ -45,6 +45,28 @@ signal all_markers_deleted()
 # value: bool | float
 signal settings_changed(setting_name, value)
 
+# Emitted when the active marker type changes via UI or API.
+# marker_type: String — "Line" | "Shape" | "Path" | "Fill" | "Template"
+signal marker_type_changed(marker_type)
+
+# Emitted when the active tool action mode changes via UI or API.
+# mode: String — "place" | "move" | "delete"
+signal action_mode_changed(mode)
+
+# Emitted when the active shape overlap mode changes via UI or API.
+# mode: String — "normal" | "merge" | "conforming" | "wrapping" | "difference" | "cut"
+signal overlap_mode_changed(mode)
+
+# Emitted when external ownership of the floating top bar changes.
+# owner_id: String — new owner id, or "" when released
+signal top_bar_owner_changed(owner_id)
+
+# Emitted when an item is chosen from the marker context menu (built-in or custom).
+# action_id: String — built-in action name or custom item id
+# marker: Dictionary — snapshot of the target marker (with Vector2 position)
+# world_position: Vector2 — world-space right-click position
+signal context_menu_action(action_id, marker, world_position)
+
 # ============================================================================
 # INTERNALS
 # ============================================================================
@@ -70,6 +92,8 @@ func _init(mod, logger):
 
 func _unload():
 	_preview_regions.clear()
+	if _tool() != null and _tool().ui != null:
+		_tool().ui.release_top_bar("")
 	if LOGGER:
 		LOGGER.info("Unloading %s." % [CLASS_NAME])
 	# Disconnect all signal connections
@@ -816,6 +840,202 @@ func is_tool_active() -> bool:
 func is_ready() -> bool:
 	return _mod.guides_tool != null
 
+## Returns the active GuidesLines marker type ("Line", "Shape", "Path", "Fill", "Template"),
+## or "" if the tool is not ready.
+func get_marker_type() -> String:
+	if not _has_tool():
+		return ""
+	return _tool().active_marker_type
+
+## Switches the active GuidesLines marker type ("Line", "Shape", "Path", "Fill", "Template").
+## Returns true on success.
+func set_marker_type(marker_type: String) -> bool:
+	if not _has_tool():
+		return false
+	var tool = _tool()
+	if not marker_type in [tool.MARKER_TYPE_LINE, tool.MARKER_TYPE_SHAPE, tool.MARKER_TYPE_PATH, tool.MARKER_TYPE_FILL, tool.MARKER_TYPE_TEMPLATE]:
+		return false
+	tool.set_marker_type(marker_type)
+	return true
+
+## Returns the active tool action mode ("place", "move", or "delete").
+func get_action_mode() -> String:
+	if not _has_tool():
+		return "place"
+	var t = _tool()
+	if t.delete_mode: return "delete"
+	if t.move_mode: return "move"
+	return "place"
+
+## Switches the active tool action mode ("place", "move", or "delete").
+## Returns true on success.
+func set_action_mode(mode: String) -> bool:
+	if not _has_tool():
+		return false
+	if not mode in ["place", "move", "delete"]:
+		return false
+	var t = _tool()
+	if mode == "place":
+		if t.move_mode: t.set_move_mode(false)
+		if t.delete_mode: t.set_delete_mode(false)
+	elif mode == "move":
+		t.set_move_mode(true)
+	elif mode == "delete":
+		t.set_delete_mode(true)
+	return true
+
+## Switches the active shape overlap mode ("normal", "merge", "conforming", "wrapping", "difference", "cut").
+## Returns true on success.
+func set_overlap_mode(mode: String) -> bool:
+	if not _has_tool():
+		return false
+	if not mode in ["normal", "merge", "conforming", "wrapping", "difference", "cut"]:
+		return false
+	_tool().set_shape_mode(mode)
+	return true
+
+## Returns the active shape overlap mode string.
+func get_overlap_mode() -> String:
+	if not _has_tool():
+		return "normal"
+	var t = _tool()
+	if t.merge_shapes: return "merge"
+	if t.conforming_mode: return "conforming"
+	if t.wrapping_mode: return "wrapping"
+	if t.difference_mode: return "difference"
+	if t.cut_mode: return "cut"
+	return "normal"
+
+# ============================================================================
+# FLOATING TOP BAR CONTROL (EXTERNAL TOOL INTEGRATION)
+# ============================================================================
+
+## Acquires external control of GuidesLines' floating top-center panels while
+## GuidesLinesTool itself is not active.
+##
+## Supported config keys (all optional):
+##   "disabled_marker_types"        : Array[String] (e.g. ["Line", "Path"])
+##   "hidden_marker_types"          : Array[String] (hides specific type buttons)
+##   "disable_action_modes"         : bool (disables all Place / Move / Delete buttons)
+##   "disabled_action_modes"        : Array[String] (e.g. ["move", "delete"])
+##   "hidden_action_modes"          : Array[String] (hides specific action buttons)
+##   "disabled_overlap_modes"       : Array[String] (e.g. ["cut"])
+##   "hidden_overlap_modes"         : Array[String] (hides specific overlap buttons)
+##   "hidden_sections"              : Array[String] ("marker_types", "action_modes", "overlap", "settings")
+##   "disable_template_capture"     : bool (disables Add Template / Create Group)
+##   "overlap_enabled_marker_types" : Array[String] (e.g. ["Shape", "Template"])
+##   "marker_type_tooltips"         : Dictionary { marker_type: String } (restored on release)
+##   "custom_settings_panels"       : Dictionary { marker_type: Control }
+##
+## Caller retains ownership of any custom Control nodes; GuidesLines detaches
+## them without freeing on release_top_bar() or panel teardown.
+func acquire_top_bar(owner_id: String, config: Dictionary = {}) -> bool:
+	if not _has_tool() or not _tool().ui:
+		return false
+	return _tool().ui.acquire_top_bar(owner_id, config)
+
+## Updates the active top-bar configuration for [owner_id].
+func update_top_bar(owner_id: String, config: Dictionary) -> bool:
+	if not _has_tool() or not _tool().ui:
+		return false
+	return _tool().ui.update_top_bar(owner_id, config)
+
+## Releases external control of the top bar if currently owned by [owner_id].
+func release_top_bar(owner_id: String) -> bool:
+	if _tool() == null or _tool().ui == null:
+		return false
+	return _tool().ui.release_top_bar(owner_id)
+
+## Returns the current external top-bar owner_id, or "" if unowned.
+func get_top_bar_owner() -> String:
+	if _tool() == null or _tool().ui == null:
+		return ""
+	return _tool().ui.get_top_bar_owner()
+
+## Returns true if the mouse cursor is currently over GuidesLines' floating top bar.
+func is_mouse_over_top_bar() -> bool:
+	if _tool() == null or _tool().ui == null:
+		return false
+	return _tool().ui.is_mouse_over_floating_ui()
+
+# ============================================================================
+# MARKER CONTEXT MENU (EXTERNAL TOOL INTEGRATION)
+# ============================================================================
+
+## Opens GuidesLines' marker context menu at [screen_position] for the nearest
+## marker within [options.radius] (default 20.0) of [world_position].
+##
+## Supported options keys (all optional):
+##   "radius"               : float (default 20.0)
+##   "allowed_marker_types" : Array[String] (e.g. ["Shape", "Path"])
+##   "actions"              : Array[String] subset of ["move", "duplicate",
+##                            "pick_settings", "apply_color", "save_template", "delete"]
+##   "disabled_actions"     : Array[String]
+##   "custom_items"         : Array[{ "id": String, "label": String, "disabled": bool }]
+##   "ignore_visibility"    : bool (default false — respects markers_visible)
+##
+## Note: "move" and "duplicate" require GuidesLinesTool to be active and are
+## disabled when opened externally. Selecting any item emits context_menu_action.
+## Returns true if a matching marker was found and the popup was opened.
+func open_marker_context_menu(world_position: Vector2, screen_position: Vector2, options: Dictionary = {}) -> bool:
+	if not _has_tool():
+		return false
+	if not bool(options.get("ignore_visibility", false)) and not _mod.markers_visible:
+		return false
+	var tool = _tool()
+	if not is_instance_valid(tool.overlay) or not is_instance_valid(tool.overlay.context_menu):
+		return false
+	var radius = float(options.get("radius", 20.0))
+	if is_nan(radius) or is_inf(radius) or radius <= 0.0:
+		radius = 20.0
+	var marker = tool.find_marker_at(world_position, radius)
+	if marker == null:
+		return false
+	var allowed = options.get("allowed_marker_types", [])
+	if allowed is Array and not allowed.empty() and not (marker.marker_type in allowed):
+		return false
+	tool.overlay.context_menu.open_at(marker, world_position, screen_position, options, not tool.is_enabled)
+	return true
+
+## Closes any open marker context menu immediately.
+func close_marker_context_menu() -> void:
+	if _tool() != null and is_instance_valid(_tool().overlay) and is_instance_valid(_tool().overlay.context_menu):
+		_tool().overlay.context_menu.cancel()
+
+## Returns true if the marker context menu popup is currently open.
+func is_marker_context_menu_open() -> bool:
+	if _tool() == null or not is_instance_valid(_tool().overlay) or not is_instance_valid(_tool().overlay.context_menu):
+		return false
+	var popup = _tool().overlay.context_menu.popup
+	return is_instance_valid(popup) and popup.visible
+
+## Adjusts the active Line, Shape, or Template placement parameter as if scrolling
+## the mouse wheel in GuidesLines (direction: +1 / -1; alt_held: true for Radius/Side
+## or Template Scale, false for Angle / Template Rotation). Updates top-bar UI.
+func adjust_placement_with_wheel(direction: int, alt_held: bool) -> bool:
+	if not _has_tool() or direction == 0:
+		return false
+	var tool = _tool()
+	if tool.active_marker_type == tool.MARKER_TYPE_LINE:
+		tool.adjust_angle_with_wheel(direction)
+		return true
+	if tool.active_marker_type == tool.MARKER_TYPE_SHAPE:
+		if alt_held:
+			tool.adjust_shape_radius_with_wheel(direction)
+		else:
+			tool.adjust_shape_angle_with_wheel(direction)
+		return true
+	if tool.active_marker_type == tool.MARKER_TYPE_TEMPLATE and not tool.template_capture_mode:
+		if tool.active_template_index < 0 or tool.active_template_index >= tool.templates.size():
+			return false
+		if alt_held:
+			var next_scale = clamp(stepify(tool.template_scale + direction * 0.1, 0.01), 0.1, 100.0)
+			tool.set_group_transform(next_scale, false)
+		else:
+			tool.adjust_template_rotation_with_wheel(direction)
+		return true
+	return false
+
 # ============================================================================
 # INTERNAL NOTIFICATION METHODS
 # Called by GuidesLinesTool to propagate user actions to API signals
@@ -829,6 +1049,21 @@ func _notify_marker_deleted(marker_id: int) -> void:
 
 func _notify_all_markers_deleted() -> void:
 	emit_signal("all_markers_deleted")
+
+func _notify_marker_type_changed(marker_type: String) -> void:
+	emit_signal("marker_type_changed", marker_type)
+
+func _notify_action_mode_changed(mode: String) -> void:
+	emit_signal("action_mode_changed", mode)
+
+func _notify_overlap_mode_changed(mode: String) -> void:
+	emit_signal("overlap_mode_changed", mode)
+
+func _notify_top_bar_owner_changed(owner_id: String) -> void:
+	emit_signal("top_bar_owner_changed", owner_id)
+
+func _notify_context_menu_action(action_id: String, marker: Dictionary, world_position: Vector2) -> void:
+	emit_signal("context_menu_action", action_id, marker, world_position)
 
 # ============================================================================
 # FILL POLYGON QUERIES

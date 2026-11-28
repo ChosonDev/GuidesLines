@@ -36,6 +36,8 @@ var _group_error = null
 var _text_focus_edit = null
 var _text_focus_editor = null
 var _previous_search_focus = false
+var _external_session = null             # { "owner_id": String, "config": Dictionary } or null
+var _mounted_custom_panels = {}          # marker_type -> Control mounted inside SettingsPanelContent
 
 func _init(tool_ref):
 	tool = tool_ref
@@ -52,11 +54,12 @@ func update_ui():
 		cancel_btn.visible = tool.active_marker_type == tool.MARKER_TYPE_PATH and tool.path_placement_active
 
 func update_ui_checkboxes_state():
-	var any_special_mode = tool.delete_mode or tool.move_mode
+	var any_special_mode = false if is_external_top_bar_active() else (tool.delete_mode or tool.move_mode)
 	if is_instance_valid(type_specific_container):
 		_set_subtree_disabled(type_specific_container, any_special_mode)
-	if is_instance_valid(_settings_panel):
-		_set_subtree_disabled(_settings_panel, any_special_mode)
+	for built_in_row in [_line_top_settings, _shape_top_settings, _path_top_settings, _fill_top_settings, _template_top_settings]:
+		if is_instance_valid(built_in_row):
+			_set_subtree_disabled(built_in_row, any_special_mode)
 	if not any_special_mode:
 		sync_spiral_controls()
 		_update_template_capture_button(tool.template_capture_mode)
@@ -251,15 +254,16 @@ func rebuild_template_list() -> void:
 func _update_template_capture_button(capturing: bool) -> void:
 	if not _add_template_btn:
 		return
+	var capture_locked = is_external_top_bar_active() and bool(_external_session.config.get("disable_template_capture", false))
 	if capturing and not tool.template_group_capture:
 		_add_template_btn.text = "Click a marker..."
 		_add_template_btn.disabled = true
 	else:
 		_add_template_btn.text = "Add Template"
-		_add_template_btn.disabled = capturing
+		_add_template_btn.disabled = capturing or capture_locked
 	if _create_group_btn:
 		_create_group_btn.text = "Save Group (%d)" % tool.template_group_ids.size() if tool.template_group_capture else "Create Group"
-		_create_group_btn.disabled = (tool.template_group_ids.size() < 2) if tool.template_group_capture else capturing
+		_create_group_btn.disabled = capture_locked or ((tool.template_group_ids.size() < 2) if tool.template_group_capture else capturing)
 		_cancel_group_btn.visible = capturing
 	sync_group_transform()
 	# Selection/deletion of saved templates cannot interrupt an unfinished capture.
@@ -528,6 +532,7 @@ func _get_editor_content():
 	return content if content is Control and is_instance_valid(content) else null
 
 func _destroy_overlap_panel() -> void:
+	_detach_custom_settings_panels()
 	if is_instance_valid(_top_bar):
 		if _top_bar.get_parent() != null:
 			_top_bar.get_parent().remove_child(_top_bar)
@@ -540,7 +545,7 @@ func _destroy_overlap_panel() -> void:
 	_path_top_settings = null
 	_fill_top_settings = null
 	_template_top_settings = null
-	for key in ["TopBar", "TypePanel", "SettingsPanel", "MarkerTypeModesRow", "ToolActionModesRow",
+	for key in ["TopBar", "TypePanel", "SettingsPanel", "SettingsPanelContent", "TopBarSep1", "TopBarSep2", "MarkerTypeModesRow", "ToolActionModesRow",
 		"PlaceModeButton", "MoveModeButton", "DeleteModeButton", "OverlapModesRow",
 		"LineTopSettings", "ShapeTopSettings", "PathTopSettings", "FillTopSettings", "TemplateTopSettings"]:
 		_controls.erase(key)
@@ -880,6 +885,7 @@ func _create_marker_type_row(row_name: String, button_size: Vector2):
 		btn.name = def[0]
 		btn.toggle_mode = true
 		btn.hint_tooltip = def[3]
+		btn.set_meta("default_tooltip", def[3])
 		btn.rect_min_size = button_size
 		btn.set_meta("marker_type", def[2])
 		var icon = _load_icon(def[1], 0.5)
@@ -974,9 +980,13 @@ func _create_overlap_panel() -> void:
 	type_hbox.alignment = BoxContainer.ALIGN_CENTER
 	type_hbox.add_constant_override("separation", 8)
 	type_hbox.add_child(_create_marker_type_row("MarkerTypeModesRow", Vector2(40, 40)))
-	type_hbox.add_child(VSeparator.new())
+	var sep1 = VSeparator.new()
+	_controls["TopBarSep1"] = sep1
+	type_hbox.add_child(sep1)
 	type_hbox.add_child(_create_tool_action_row("ToolActionModesRow"))
-	type_hbox.add_child(VSeparator.new())
+	var sep2 = VSeparator.new()
+	_controls["TopBarSep2"] = sep2
+	type_hbox.add_child(sep2)
 	type_hbox.add_child(_create_overlap_modes_row("OverlapModesRow", Vector2(40, 40)))
 	type_panel.add_child(type_hbox)
 	top_bar.add_child(type_panel)
@@ -986,6 +996,7 @@ func _create_overlap_panel() -> void:
 	var settings_hbox = HBoxContainer.new()
 	settings_hbox.name = "SettingsPanelContent"
 	settings_hbox.alignment = BoxContainer.ALIGN_CENTER
+	_controls["SettingsPanelContent"] = settings_hbox
 
 	_line_top_settings = _create_line_top_settings_ui()
 	_shape_top_settings = _create_shape_top_settings_ui()
@@ -1014,9 +1025,113 @@ func _create_overlap_panel() -> void:
 	_controls["TypePanel"] = type_panel
 	_controls["SettingsPanel"] = settings_panel
 
-func _should_show_overlap_panel() -> bool:
-	if not tool or not tool.is_enabled:
+func is_external_top_bar_active() -> bool:
+	return _external_session != null and tool != null and not tool.is_enabled
+
+func get_top_bar_owner() -> String:
+	return _external_session.owner_id if _external_session != null else ""
+
+func is_action_modes_locked() -> bool:
+	if not is_external_top_bar_active():
 		return false
+	var cfg = _external_session.config
+	if bool(cfg.get("disable_action_modes", false)):
+		return true
+	var hidden_sections = _cfg_array(cfg, "hidden_sections")
+	if "action_modes" in hidden_sections:
+		return true
+	var disabled_actions = _cfg_array(cfg, "disabled_action_modes")
+	var hidden_actions = _cfg_array(cfg, "hidden_action_modes")
+	return ("move" in disabled_actions or "move" in hidden_actions) and ("delete" in disabled_actions or "delete" in hidden_actions)
+
+static func _cfg_array(cfg: Dictionary, key: String) -> Array:
+	var val = cfg.get(key, [])
+	return val if val is Array else []
+
+func acquire_top_bar(owner_id: String, config: Dictionary = {}) -> bool:
+	if owner_id.strip_edges().empty():
+		return false
+	var prev_owner = get_top_bar_owner()
+	if _external_session != null and prev_owner != owner_id:
+		_detach_custom_settings_panels()
+	_external_session = {"owner_id": owner_id, "config": config.duplicate()}
+	if not is_instance_valid(_top_bar) and _get_editor_content() != null:
+		_create_overlap_panel()
+	_sync_custom_settings_panels()
+	update_ui_checkboxes_state()
+	if prev_owner != owner_id and tool and tool.parent_mod and tool.parent_mod.guides_lines_api:
+		tool.parent_mod.guides_lines_api._notify_top_bar_owner_changed(owner_id)
+	return true
+
+func update_top_bar(owner_id: String, config: Dictionary) -> bool:
+	if _external_session == null or _external_session.owner_id != owner_id:
+		return false
+	for key in config:
+		_external_session.config[key] = config[key]
+	_sync_custom_settings_panels()
+	update_ui_checkboxes_state()
+	return true
+
+func release_top_bar(owner_id: String = "") -> bool:
+	if _external_session == null:
+		return false
+	if owner_id != "" and _external_session.owner_id != owner_id:
+		return false
+	_detach_custom_settings_panels()
+	_external_session = null
+	update_ui_checkboxes_state()
+	if tool and tool.parent_mod and tool.parent_mod.guides_lines_api:
+		tool.parent_mod.guides_lines_api._notify_top_bar_owner_changed("")
+	return true
+
+func _detach_custom_settings_panels() -> void:
+	for marker_type in _mounted_custom_panels.keys():
+		var panel = _mounted_custom_panels[marker_type]
+		if is_instance_valid(panel):
+			panel.visible = false
+			if panel.get_parent() != null:
+				panel.get_parent().remove_child(panel)
+	_mounted_custom_panels.clear()
+
+func _sync_custom_settings_panels() -> void:
+	var settings_hbox = get_control("SettingsPanelContent")
+	var desired = {}
+	if is_external_top_bar_active():
+		var custom_map = _external_session.config.get("custom_settings_panels", {})
+		if custom_map is Dictionary:
+			for marker_type in custom_map:
+				var node = custom_map[marker_type]
+				if node is Control and is_instance_valid(node):
+					desired[marker_type] = node
+	# Detach panels that are no longer desired or have changed.
+	for marker_type in _mounted_custom_panels.keys():
+		var current = _mounted_custom_panels[marker_type]
+		if not desired.has(marker_type) or desired[marker_type] != current:
+			if is_instance_valid(current):
+				current.visible = false
+				if current.get_parent() != null:
+					current.get_parent().remove_child(current)
+			_mounted_custom_panels.erase(marker_type)
+	if not is_instance_valid(settings_hbox):
+		return
+	# Mount desired panels into SettingsPanelContent.
+	for marker_type in desired:
+		var panel = desired[marker_type]
+		if panel.get_parent() != settings_hbox:
+			if panel.get_parent() != null:
+				panel.get_parent().remove_child(panel)
+			settings_hbox.add_child(panel)
+		_mounted_custom_panels[marker_type] = panel
+
+func _should_show_overlap_panel() -> bool:
+	if not tool:
+		return false
+	var ext_active = is_external_top_bar_active()
+	if not tool.is_enabled and not ext_active:
+		return false
+	if ext_active and _external_session.config.has("overlap_enabled_marker_types"):
+		var allowed = _external_session.config.get("overlap_enabled_marker_types", [])
+		return tool.active_marker_type in allowed
 	if tool.active_marker_type == tool.MARKER_TYPE_SHAPE:
 		return true
 	if tool.active_marker_type == tool.MARKER_TYPE_TEMPLATE:
@@ -1027,7 +1142,13 @@ func _should_show_overlap_panel() -> bool:
 	return false
 
 func _should_show_settings_panel() -> bool:
-	return tool != null and tool.is_enabled
+	if tool == null:
+		return false
+	if tool.is_enabled:
+		return true
+	if is_external_top_bar_active():
+		return not ("settings" in _cfg_array(_external_session.config, "hidden_sections"))
+	return false
 
 func update_overlap_panel_state() -> void:
 	if not is_instance_valid(_top_bar):
@@ -1035,37 +1156,85 @@ func update_overlap_panel_state() -> void:
 			_create_overlap_panel()
 		else:
 			return
-	var enabled = tool != null and tool.is_enabled
-	var disabled = tool.delete_mode or tool.move_mode
+	var ext_active = is_external_top_bar_active()
+	var cfg = _external_session.config if ext_active else {}
+	var enabled = tool != null and (tool.is_enabled or ext_active)
+	var disabled = false if ext_active else (tool.delete_mode or tool.move_mode)
+	var disabled_types = _cfg_array(cfg, "disabled_marker_types") if ext_active else []
+	var hidden_types = _cfg_array(cfg, "hidden_marker_types") if ext_active else []
+	var disable_actions = bool(cfg.get("disable_action_modes", false)) if ext_active else false
+	var disabled_actions = _cfg_array(cfg, "disabled_action_modes") if ext_active else []
+	var hidden_actions = _cfg_array(cfg, "hidden_action_modes") if ext_active else []
+	var disabled_overlaps = _cfg_array(cfg, "disabled_overlap_modes") if ext_active else []
+	var hidden_overlaps = _cfg_array(cfg, "hidden_overlap_modes") if ext_active else []
+	var hidden_sections = _cfg_array(cfg, "hidden_sections") if ext_active else []
+	var type_tooltips = cfg.get("marker_type_tooltips", {}) if ext_active and cfg.get("marker_type_tooltips") is Dictionary else {}
+
+	_sync_custom_settings_panels()
 	_top_bar.visible = enabled
+
+	var show_types = not ("marker_types" in hidden_sections)
+	var show_actions = not ("action_modes" in hidden_sections)
+	var show_overlap = not ("overlap" in hidden_sections)
 	if is_instance_valid(_type_panel):
-		_type_panel.visible = enabled
+		_type_panel.visible = enabled and (show_types or show_actions or show_overlap)
+
 	var type_row = get_control("MarkerTypeModesRow")
 	if type_row:
+		type_row.visible = show_types
 		_sync_marker_type_buttons(tool.active_marker_type)
 		for btn in type_row.get_children():
 			if btn is Button:
-				btn.disabled = disabled
+				var mtype = btn.get_meta("marker_type")
+				btn.visible = not (mtype in hidden_types)
+				btn.disabled = disabled or (mtype in disabled_types)
+				var default_tip = btn.get_meta("default_tooltip") if btn.has_meta("default_tooltip") else btn.hint_tooltip
+				btn.hint_tooltip = str(type_tooltips[mtype]) if type_tooltips.has(mtype) else default_tip
+
 	_sync_tool_action_buttons()
+	var action_row = get_control("ToolActionModesRow")
+	if action_row:
+		action_row.visible = show_actions
+		for btn in action_row.get_children():
+			if btn is Button:
+				var amode = btn.get_meta("action_mode") if btn.has_meta("action_mode") else ""
+				btn.visible = not (amode in hidden_actions)
+				btn.disabled = disable_actions or (amode in disabled_actions)
+
 	var overlap_disabled = disabled or not _should_show_overlap_panel()
 	var row = get_control("OverlapModesRow")
 	if row:
+		row.visible = show_overlap
 		_sync_overlap_buttons(row, _active_overlap_mode())
 		for btn in row.get_children():
 			if btn is Button:
-				btn.disabled = overlap_disabled
+				var mode_key = btn.get_meta("overlap_mode") if btn.has_meta("overlap_mode") else ""
+				btn.visible = not (mode_key in hidden_overlaps)
+				btn.disabled = overlap_disabled or (mode_key in disabled_overlaps)
+
+	var sep1 = get_control("TopBarSep1")
+	if sep1:
+		sep1.visible = show_types and (show_actions or show_overlap)
+	var sep2 = get_control("TopBarSep2")
+	if sep2:
+		sep2.visible = show_actions and show_overlap
+
 	if is_instance_valid(_settings_panel):
 		_settings_panel.visible = _should_show_settings_panel()
 	if is_instance_valid(_line_top_settings):
-		_line_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_LINE
+		_line_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_LINE and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_LINE))
 	if is_instance_valid(_shape_top_settings):
-		_shape_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_SHAPE
+		_shape_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_SHAPE and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_SHAPE))
 	if is_instance_valid(_path_top_settings):
-		_path_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_PATH
+		_path_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_PATH and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_PATH))
 	if is_instance_valid(_fill_top_settings):
-		_fill_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_FILL
+		_fill_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_FILL and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_FILL))
 	if is_instance_valid(_template_top_settings):
-		_template_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_TEMPLATE
+		_template_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_TEMPLATE and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_TEMPLATE))
+	for marker_type in _mounted_custom_panels:
+		var custom_panel = _mounted_custom_panels[marker_type]
+		if is_instance_valid(custom_panel):
+			custom_panel.visible = ext_active and tool.active_marker_type == marker_type
 
 func is_mouse_over_floating_ui() -> bool:
 	for panel in [_type_panel, _settings_panel]:
@@ -1253,6 +1422,7 @@ func _create_overlap_modes_row(row_name: String, button_size: Vector2):
 		btn.toggle_mode = true
 		btn.hint_tooltip = def[2]
 		btn.rect_min_size = button_size
+		btn.set_meta("overlap_mode", mode_keys[i])
 		var icon = _load_icon(def[1], 0.5)
 		if icon:
 			btn.icon = icon
