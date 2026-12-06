@@ -5,6 +5,25 @@ All notable changes to the Guides Lines mod will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.1] — 2026-12-06
+
+### Added
+
+- **Distortion** adds seeded noise or sine waves to new Line, Shape and Path markers, including spirals, and to single or group template placements. A distorted Line becomes a finite Path. Open curves keep their endpoints.
+- **Wave** shows the fitted period in pixels and the number of waves on closed outlines. The readout updates with template scale.
+- **Close as Shape** lets a freeform Path become a Shape when its outline closes. The resulting Shape can be used for Fill and Shape overlap operations.
+
+### Changed
+
+- Map data format 3 stores resolved contours and distortion settings for markers and templates. Undo and redo also preserve the resolved geometry. GuidesLines 2.5.1 can still load map data formats 1 and 2.
+- Spatial buckets speed up self-intersection checks, and template previews cache distortion per marker.
+
+### Fixed
+
+- Template placement rejects invalid scaled contours before changing the map. Saving preserves the original GuidesLines data if validation failed when opening the map.
+- **Pick Settings** uses the selected marker's saved seed and switches off Random for that pick.
+- Distortion errors appear in the toolbar, and the Path closure indicator distinguishes valid and invalid outlines.
+
 ## [2.5.0] — 2026-11-28
 
 ### Added

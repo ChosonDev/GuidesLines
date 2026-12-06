@@ -4,13 +4,14 @@ extends Reference
 # Save/Load methods for history snapshots; only this class owns the map format.
 const CLASS_NAME = "GuidesLinesPersistence"
 const DATA_KEY = "Choson.GuidesLines"
-const DATA_VERSION = 2
+const DATA_VERSION = 3
 const GeometryUtils = preload("../utils/GeometryUtils.gd")
 
 var _mod = null
 var _world = null
 var _editor = null
 var _signaling = null
+var _preserve_saved_data = false
 
 
 func attach(mod):
@@ -67,6 +68,9 @@ func _on_save_begin(_path, _is_backup):
 
 
 func save_map(map_data: Dictionary):
+	if _preserve_saved_data and map_data.has(DATA_KEY):
+		_warn("GuidesLines data could not be loaded; the original block was preserved.")
+		return
 	var tool = _mod.guides_tool
 	var data = {"version": DATA_VERSION, "markers": [], "fills": [], "templates": [],
 		"next_id": tool.next_id, "next_fill_id": tool.next_fill_id,
@@ -86,6 +90,9 @@ func save_map(map_data: Dictionary):
 			if params.has(key):
 				params[key] = _encode_points(params[key], key == "shape_primitives")
 		data.templates.append(saved)
+	if not _valid_data(data):
+		_warn("Invalid GuidesLines geometry; existing map data was preserved.")
+		return
 	data.zones = tool._regions_cache.save_data(tool)
 	# Replace the entire owned block, including incompatible/unknown old fields.
 	map_data[DATA_KEY] = data
@@ -103,14 +110,16 @@ func _encode_points(points, segments):
 
 func load_map(map_data: Dictionary) -> bool:
 	_reset()
+	_preserve_saved_data = false
 	if not map_data.has(DATA_KEY):
 		return true
 	var data = map_data[DATA_KEY]
-	if not data is Dictionary or not _number(data.get("version")) or not data.version in [1, DATA_VERSION]:
+	if not data is Dictionary or not _number(data.get("version")) or not data.version in [1, 2, DATA_VERSION]:
 		_warn("Map data version is incompatible; GuidesLines data was not loaded.")
 		return false
 	if not _valid_data(data):
-		_warn("Invalid map data; GuidesLines data was not loaded.")
+		_preserve_saved_data = true
+		_warn("Invalid map data; existing GuidesLines data will be preserved on save.")
 		return false
 	var tool = _mod.guides_tool
 	for saved in data.markers:
@@ -178,6 +187,7 @@ func _reset():
 	tool.path_placement_active = false
 	tool.path_temp_points = []
 	tool.path_preview_point = null
+	tool._distortion_cache.clear()
 	tool._move_selected_marker = null
 	tool._move_drag_offset = Vector2.ZERO
 	tool._move_drag_pos = Vector2.ZERO
@@ -222,7 +232,7 @@ static func _color(value) -> bool:
 	return true
 
 
-static func _marker(data) -> bool:
+static func _marker(data, validate_ring: bool = true) -> bool:
 	if not data is Dictionary or not _id(data.get("id")) or not _point(data.get("position")) or not _color(data.get("color")):
 		return false
 	var kind = data.get("marker_type")
@@ -253,6 +263,22 @@ static func _marker(data) -> bool:
 	if kind == "Path":
 		if not _points(data.get("marker_points"), 2) or data.get("arrow_head_length", 0) < 0:
 			return false
+	if data.has("distortion"):
+		var closed = kind == "Shape" or data.get("path_closed", false)
+		var minimum = 3 if closed else 2
+		if kind == "Line" or not GeometryUtils.valid_distortion(data.distortion, minimum):
+			return false
+		var points = data.get("marker_points", [])
+		if kind == "Shape":
+			points = GeometryUtils.ordered_ring_points(data.get("shape_primitives", []))
+		if points.size() < minimum or points.size() > GeometryUtils.DISTORTION_MAX_POINTS:
+			return false
+		if validate_ring:
+			var world = []
+			for point in points:
+				world.append(Vector2(point[0], point[1]))
+			if not GeometryUtils.valid_distorted_outline(world, closed):
+				return false
 	return true
 
 

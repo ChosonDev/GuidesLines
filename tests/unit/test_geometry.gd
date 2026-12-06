@@ -4,6 +4,18 @@ extends "res://addons/gut/test.gd"
 # An absolute path derived from this test root avoids res:// parent clamping.
 var geometry = load(ProjectSettings.globalize_path("res://").plus_file("../scripts/utils/GeometryUtils.gd").simplify_path())
 
+func test_marker_distortion_ring_buckets_keep_crossing_and_clearance_checks():
+	var dense = geometry.calculate_polygon_vertices(Vector2.ZERO, 2500, 64, 0)
+	var contour = geometry.distort_marker(dense, true, geometry.DISTORTION_DEFAULTS)
+	assert_eq(contour.points.size(), 1024)
+	assert_true(geometry.valid_marker_ring(contour.points))
+	var crossing = [Vector2(-40, -40), Vector2(40, 40), Vector2(40, -40), Vector2(-40, 40)]
+	assert_false(geometry.valid_marker_ring(crossing))
+	var notch = [Vector2.ZERO, Vector2(20, 0), Vector2(20, 20), Vector2(10, 20), Vector2(10, 0.0005), Vector2(9, 20), Vector2(0, 20)]
+	assert_false(geometry.valid_marker_ring(notch))
+	notch[4].y = 1.0
+	assert_true(geometry.valid_marker_ring(notch))
+
 func test_spiral_spatial_buckets_match_exhaustive_clearance():
 	for turns in [0.5, 1.25, 2.0, 4.0, 6.0]:
 		for ratio in [0.5, 0.97, 0.999]:

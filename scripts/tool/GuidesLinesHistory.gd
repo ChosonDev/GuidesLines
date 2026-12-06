@@ -68,7 +68,7 @@ class PlaceMarkerRecord:
 		for cid in clip_snapshots:
 			if tool.markers_lookup.has(cid):
 				tool.markers_lookup[cid].set_primitives(
-					clip_snapshots[cid]["primitives"].duplicate(true))
+					clip_snapshots[cid]["primitives"].duplicate(true), clip_snapshots[cid].get("distortion", {}))
 				tool.markers_lookup[cid].position = clip_snapshots[cid].get("position", tool.markers_lookup[cid].position)
 		tool._undo_place_marker(marker_data["id"])
 
@@ -167,7 +167,7 @@ class DifferenceRecord:
 		for id in snapshots:
 			if tool.markers_lookup.has(id):
 				tool.markers_lookup[id].set_primitives(
-					snapshots[id]["primitives"].duplicate(true))
+					snapshots[id]["primitives"].duplicate(true), snapshots[id].get("distortion", {}))
 				tool.markers_lookup[id].position = snapshots[id].get("position", tool.markers_lookup[id].position)
 		tool.invalidate_geometry()
 
@@ -217,7 +217,7 @@ class MergeShapeRecord:
 				continue  # handled below via re-creation
 			if tool.markers_lookup.has(id):
 				var m = tool.markers_lookup[id]
-				m.set_primitives(snapshots[id]["primitives"].duplicate(true))
+				m.set_primitives(snapshots[id]["primitives"].duplicate(true), snapshots[id].get("distortion", {}))
 				m.position = snapshots[id]["position"]
 
 		# Re-create every marker that was absorbed (deleted) during the merge.
@@ -231,7 +231,6 @@ class MergeShapeRecord:
 			marker.Load(snap["saved_marker"])
 			marker.color = snap["color"]
 			marker.update_opacity(tool._current_opacity())
-			marker.set_primitives(snap["primitives"].duplicate(true))
 			tool.markers.append(marker)
 			tool.markers_lookup[id] = marker
 			if id >= tool.next_id:

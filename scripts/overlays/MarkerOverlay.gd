@@ -449,9 +449,11 @@ func _draw_layer(canvas, preview: bool) -> void:
 		return
 
 	# Draw preview marker at cursor (disabled in delete mode, move mode, fill mode, and template mode)
-	if tool.is_enabled and not tool.delete_mode and not tool.move_mode and tool.active_marker_type != tool.MARKER_TYPE_FILL and tool.active_marker_type != tool.MARKER_TYPE_TEMPLATE and tool.cached_worldui and tool.cached_worldui.IsInsideBounds:
+	if tool.is_enabled and not tool.delete_mode and not tool.move_mode and tool.active_marker_type != tool.MARKER_TYPE_FILL and tool.active_marker_type != tool.MARKER_TYPE_TEMPLATE and tool.cached_worldui:
 		# Don't draw preview if mouse is in UI area
-		if _mouse_in_ui:
+		if _mouse_in_ui or not tool.cached_worldui.IsInsideBounds:
+			if tool.active_marker_type == tool.MARKER_TYPE_SHAPE:
+				_draw_custom_marker_preview(_last_mouse_pos, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect, cell_size, preview_line_width, preview_marker_size, false)
 			return
 		
 		# Special preview for Path type
@@ -466,10 +468,10 @@ func _draw_layer(canvas, preview: bool) -> void:
 			and tool.active_marker_type == tool.MARKER_TYPE_TEMPLATE \
 			and not tool.template_capture_mode \
 			and tool.active_template_index >= 0 \
-			and tool.cached_worldui and tool.cached_worldui.IsInsideBounds:
-		if not _mouse_in_ui:
-			var preview_pos = tool.cached_worldui.MousePosition
-			_draw_template_preview(preview_pos, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect, cell_size, preview_line_width, preview_marker_size)
+		and tool.cached_worldui:
+		var draw_geometry = not _mouse_in_ui and tool.cached_worldui.IsInsideBounds
+		var preview_pos = tool.cached_worldui.MousePosition if draw_geometry else _last_mouse_pos
+		_draw_template_preview(preview_pos, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect, cell_size, preview_line_width, preview_marker_size, draw_geometry)
 
 # Draw all fill regions stored in the tool.
 # Fills are drawn below marker outlines and respect the global markers_opacity.
@@ -556,7 +558,21 @@ func _draw_api_shape_preview(p: Dictionary, cam_zoom: Vector2, cell_size, previe
 	_draw_marker_anchor(pos, preview_marker_size, Color(color.r, color.g, color.b, 0.5), _PREVIEW_ARC_COLOR)
 
 # Draw semi-transparent preview of marker at cursor position
-func _draw_custom_marker_preview(pos, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect, cell_size, preview_line_width: float, preview_marker_size: float):
+func _draw_custom_marker_preview(pos, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect, cell_size, preview_line_width: float, preview_marker_size: float, draw_geometry: bool = true):
+	if tool.has_active_distortion():
+		if tool.parent_mod.Global.Editor.IsSnapping:
+			pos = tool.snap_position_to_grid(pos)
+		var data = tool.build_active_marker_data(pos)
+		var valid = not data.empty() and tool.apply_active_distortion(data, map_rect)
+		if tool.ui: tool.ui.set_distortion_wave_preview([data] if valid else [])
+		if valid and draw_geometry:
+			var color = Color(tool.active_color.r, tool.active_color.g, tool.active_color.b, 0.7)
+			_draw_group_geometry(data, color, preview_line_width, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect)
+			_draw_marker_anchor(pos, preview_marker_size, _PREVIEW_MARKER_COLOR, _PREVIEW_ARC_COLOR)
+		return
+	if tool.ui: tool.ui.set_distortion_wave_preview([])
+	if not draw_geometry:
+		return
 	if tool.is_spiral_active():
 		if tool.parent_mod.Global.Editor.IsSnapping:
 			pos = tool.snap_position_to_grid(pos)
@@ -610,20 +626,26 @@ func _draw_custom_marker_preview(pos, world_left, world_right, world_top, world_
 	_draw_marker_anchor(pos, MARKER_SIZE, MARKER_COLOR, _PREVIEW_ARC_COLOR)
 
 # Draw semi-transparent preview of the selected template at cursor position.
-func _draw_template_preview(preview_pos: Vector2, world_left: float, world_right: float, world_top: float, world_bottom: float, cam_zoom: Vector2, map_rect: Rect2, cell_size, preview_line_width: float, preview_marker_size: float) -> void:
+func _draw_template_preview(preview_pos: Vector2, world_left: float, world_right: float, world_top: float, world_bottom: float, cam_zoom: Vector2, map_rect: Rect2, cell_size, preview_line_width: float, preview_marker_size: float, draw_geometry: bool = true) -> void:
 	if tool.active_template_index < 0 or tool.active_template_index >= tool.templates.size():
 		return
-	if tool.is_group_template() or tool.template_scale != 1.0:
+	if tool.is_group_template() or tool.template_scale != 1.0 or tool.has_active_distortion() or tool.templates[tool.active_template_index].data.has("distortion"):
 		if tool.parent_mod.Global.Editor and tool.parent_mod.Global.Editor.IsSnapping:
 			preview_pos = tool.snap_position_to_grid(preview_pos)
-		var batch = tool.build_template_markers(preview_pos, tool.active_template_index, tool.template_rotation_offset, tool.template_scale)
+		var batch = tool.build_template_markers(preview_pos, tool.active_template_index, tool.template_rotation_offset, tool.template_scale, true)
 		if tool.ui:
-			tool.ui.set_group_error("Cannot place group: check scale and marker dimensions." if batch.empty() else "")
+			tool.ui.set_group_error("Cannot place template at this scale or position." if batch.empty() else "")
+			tool.ui.set_distortion_wave_preview(batch)
+		if not draw_geometry:
+			return
 		for data in batch:
 			var color = Color(data.color.r, data.color.g, data.color.b, 0.55)
 			_draw_group_geometry(data, color, preview_line_width, world_left, world_right, world_top, world_bottom, cam_zoom, map_rect)
 			_draw_marker_anchor(data.position, preview_marker_size, _PREVIEW_MARKER_COLOR, _PREVIEW_ARC_COLOR)
 		_draw_marker_anchor(preview_pos, preview_marker_size, Color(0.65, 1, 1, 0.55), _PREVIEW_ARC_COLOR)
+		return
+	if tool.ui: tool.ui.set_distortion_wave_preview([])
+	if not draw_geometry:
 		return
 	var data = tool.templates[tool.active_template_index]["data"]
 	var ALPHA        = 0.55
@@ -749,20 +771,44 @@ func _draw_path_preview(world_left, world_right, world_top, world_bottom, cam_zo
 		# Draw outline
 		_draw_canvas.draw_arc(point, MARKER_SIZE / 2.0, 0, TAU, 32, _PREVIEW_ARC_COLOR, 2)
 	
-	_draw_path_points(tool.path_temp_points, false, false, 0, 0, cam_zoom, LINE_COLOR, LINE_WIDTH)
-	if tool.path_preview_point != null:
-		var last_point = tool.path_temp_points.back()
-		_draw_path_points([last_point, tool.path_preview_point], false, tool.active_path_end_arrow,
-			active_arrow_length_px, tool.active_arrow_head_angle, Vector2.ONE, PREVIEW_LINE_COLOR, LINE_WIDTH * 0.7)
-		_draw_canvas.draw_circle(tool.path_preview_point, MARKER_SIZE / 3.0, _PATH_PREVIEW_CURSOR_COLOR)
+	var cursor = tool.path_preview_point
+	if cursor != null and tool.parent_mod.Global.Editor.IsSnapping:
+		cursor = tool.snap_position_to_grid(cursor)
+	var closed = cursor != null and tool.path_temp_points.size() >= 3 and cursor.distance_to(tool.path_temp_points[0]) < 30.0
+	var can_close = closed
+	var wave_preview = []
+	if tool.has_active_distortion() or (closed and tool.close_path_as_shape):
+		var points = tool.path_temp_points.duplicate()
+		if cursor != null:
+			if not closed and cursor != points.back():
+				points.append(cursor)
+			_draw_canvas.draw_circle(cursor, MARKER_SIZE / 3.0, _PATH_PREVIEW_CURSOR_COLOR)
+		if points.size() >= 2:
+			var data = tool.placement.build_path_marker_data(points, closed)
+			var valid = not (closed and tool.close_path_as_shape) or tool.GeometryUtils.valid_marker_ring(points)
+			valid = valid and tool.apply_active_distortion(data)
+			can_close = closed and valid
+			if valid:
+				wave_preview = [data]
+				if data.marker_type == "Shape":
+					_draw_shape_segments(data.shape_primitives, LINE_COLOR, LINE_WIDTH)
+				else:
+					_draw_path_points(data.marker_points, data.path_closed, data.path_end_arrow, data.arrow_head_length, data.arrow_head_angle, cam_zoom, LINE_COLOR, LINE_WIDTH)
+	else:
+		_draw_path_points(tool.path_temp_points, false, false, 0, 0, cam_zoom, LINE_COLOR, LINE_WIDTH)
+		if tool.path_preview_point != null:
+			var last_point = tool.path_temp_points.back()
+			_draw_path_points([last_point, tool.path_preview_point], false, tool.active_path_end_arrow,
+				active_arrow_length_px, tool.active_arrow_head_angle, Vector2.ONE, PREVIEW_LINE_COLOR, LINE_WIDTH * 0.7)
+			_draw_canvas.draw_circle(tool.path_preview_point, MARKER_SIZE / 3.0, _PATH_PREVIEW_CURSOR_COLOR)
 
 	# Draw "close path" indicator if near first point
-	if tool.path_temp_points.size() >= 3 and tool.path_preview_point != null:
-		var first_point = tool.path_temp_points[0]
-		if tool.path_preview_point.distance_to(first_point) < 30.0:
-			# Draw pulsing circle around first point
-			var pulse = sin(OS.get_ticks_msec() * 0.005) * 0.5 + 0.5
-			_draw_canvas.draw_arc(first_point, MARKER_SIZE, 0, TAU, 32, Color(0, 1, 0, 0.5 + pulse * 0.3), 4)
+	if tool.ui: tool.ui.set_distortion_wave_preview(wave_preview)
+	if closed:
+		var pulse = sin(OS.get_ticks_msec() * 0.005) * 0.5 + 0.5
+		var color = Color(0, 1, 0) if can_close else Color(1, 0.35, 0.2)
+		color.a = 0.5 + pulse * 0.3
+		_draw_canvas.draw_arc(tool.path_temp_points[0], MARKER_SIZE, 0, TAU, 32, color, 4)
 
 # Calculate line endpoints - always draws to map boundaries
 func _calculate_line_endpoints(origin, angle_deg, world_left, world_right, world_top, world_bottom, map_rect):

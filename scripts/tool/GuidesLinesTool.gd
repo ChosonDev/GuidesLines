@@ -66,6 +66,11 @@ var _spiral_cache_closed = false
 var _spiral_cache = {}
 
 var active_marker_type = MARKER_TYPE_LINE  # Current selected marker type
+var distortion_enabled = false
+var distortion_settings = GeometryUtils.DISTORTION_DEFAULTS.duplicate()
+var distortion_random = false
+var _pending_distortion_seeds = []
+var _distortion_cache = {}
 
 # Active marker settings (for new markers)
 var active_angle = 0.0
@@ -75,6 +80,7 @@ var active_shape_sides = 64  # Number of polygon sides (64 = Circle approximatio
 var active_shape_size_mode = "radius"  # "radius" or "side" — UI-only, does not persist on marker
 var active_shape_side = 1.0            # Side length in grid cells (used only when size_mode == "side")
 var active_path_end_arrow = false  # Draw arrowhead at last point of path
+var close_path_as_shape = false
 var active_arrow_head_length = 50.0  # Arrow head length in pixels
 var active_arrow_head_angle = 30.0  # Arrow head angle in degrees
 var active_color = Color(0, 0.7, 1, 1)
@@ -262,32 +268,20 @@ func place_marker(pos):
 	var final_pos = pos
 	if parent_mod.Global.Editor.IsSnapping:
 		final_pos = snap_position_to_grid(pos)
-	if active_marker_type == MARKER_TYPE_SHAPE and (difference_mode or cut_mode or merge_shapes):
-		if _try_apply_non_placing_shape_mode(_build_shape_descriptor_at(final_pos), final_pos):
+	var marker_data = build_active_marker_data(final_pos)
+	if not apply_active_distortion(marker_data):
+		return
+	var desc = {}
+	if marker_data.marker_type == MARKER_TYPE_SHAPE and (difference_mode or cut_mode or merge_shapes or conforming_mode):
+		desc = _get_shape_descriptor_from_marker_data(marker_data)
+		if (difference_mode or cut_mode or merge_shapes) and _try_apply_non_placing_shape_mode(desc, final_pos):
 			return
-
-	var marker_data = {
-		"position": final_pos,
-		"marker_type": active_marker_type,
-		"color": active_color,
-		"id": next_id
-	}
-	
-	# Add type-specific parameters
-	if active_marker_type == MARKER_TYPE_LINE:
-		marker_data["show_coordinates"] = show_coordinates
-		marker_data["angle"] = active_angle
-		marker_data["mirror"] = active_mirror
-	elif active_marker_type == MARKER_TYPE_SHAPE:
-		marker_data["shape_radius"] = active_shape_radius
-		marker_data["shape_angle"] = active_shape_angle
-		marker_data["shape_sides"] = active_shape_sides
 	
 	# Snapshot primitives of markers that would be modified BEFORE placement,
 	# so PlaceMarkerRecord can restore them on undo.
 	var clip_snaps = {}
 	if active_marker_type == MARKER_TYPE_SHAPE and conforming_mode:
-		clip_snaps = _snapshot_potential_clip_targets(final_pos)
+		clip_snaps = _snapshot_potential_clip_targets_by_desc(desc)
 
 	# Execute the action first
 	_do_place_marker(marker_data)
@@ -297,6 +291,7 @@ func place_marker(pos):
 	if LOGGER:
 		LOGGER.debug("Adding marker placement to history (id: %d)" % [marker_data["id"]])
 	_record_history(GuidesLinesHistory.PlaceMarkerRecord.new(self, marker_data, clip_snaps))
+	advance_distortion_seed()
 
 
 # ============================================================================
@@ -398,6 +393,13 @@ func save_group_template() -> bool:
 				seg.b = _group_local_point(seg.b, pivot, unit)
 		if item.has("arrow_head_length"):
 			item.arrow_head_length /= unit
+		if item.has("distortion"):
+			item.distortion.settings.strength /= unit
+			item.distortion.settings.wavelength /= unit
+			if item.distortion.has("wave_fit"):
+				item.distortion.wave_fit.period /= unit
+			for i in range(item.distortion.base.size()):
+				item.distortion.base[i] = _group_local_point(item.distortion.base[i], Vector2.ZERO, unit)
 	if not GuidesLinesPersistence.valid_group_items(items):
 		if ui:
 			ui.set_group_error("Cannot save group: one or more markers have invalid geometry.")
@@ -435,10 +437,10 @@ func reset_group_transform() -> void:
 func build_group_markers(pos: Vector2) -> Array:
 	if not is_group_template():
 		return []
-	return build_template_markers(pos, active_template_index, template_rotation_offset, template_scale)
+	return build_template_markers(pos, active_template_index, template_rotation_offset, template_scale, true)
 
 # Explicit arguments let API consumers resolve a template without changing sidebar state.
-func build_template_markers(pos: Vector2, index: int, rotation_offset: float, scale_factor: float) -> Array:
+func build_template_markers(pos: Vector2, index: int, rotation_offset: float, scale_factor: float, use_distortion: bool = false) -> Array:
 	var cell_size = _get_grid_cell_size()
 	if index < 0 or index >= templates.size() or cell_size == null or min(cell_size.x, cell_size.y) <= 0:
 		return []
@@ -477,8 +479,16 @@ func build_template_markers(pos: Vector2, index: int, rotation_offset: float, sc
 				seg.b = _group_world_point(seg.b, pos, unit, rotation)
 		if data.has("arrow_head_length"):
 			data.arrow_head_length *= unit
+		if data.has("distortion"):
+			var distortion_scale = unit if template.get("kind", "") == "group" else scale_factor
+			data.distortion.settings.strength *= distortion_scale
+			data.distortion.settings.wavelength *= distortion_scale
+			if data.distortion.has("wave_fit"):
+				data.distortion.wave_fit.period *= distortion_scale
+			for i in range(data.distortion.base.size()):
+				data.distortion.base[i] = _group_world_point(data.distortion.base[i], Vector2.ZERO, distortion_scale, rotation)
 		# Validate the complete batch before any map mutation or ID allocation.
-		if not GuidesLinesPersistence._marker(data):
+		if not GuidesLinesPersistence._marker(data, false):
 			return []
 		data.position = Vector2(data.position[0], data.position[1])
 		data.color = Color(data.color.lstrip("#"))
@@ -492,6 +502,13 @@ func build_template_markers(pos: Vector2, index: int, rotation_offset: float, sc
 				seg["type"] = "seg"
 				seg.a = Vector2(seg.a[0], seg.a[1])
 				seg.b = Vector2(seg.b[0], seg.b[1])
+		if use_distortion and not apply_active_distortion(data, null, result.size()):
+			return []
+		if data.has("distortion") and not (use_distortion and has_active_distortion()):
+			var closed = data.marker_type == MARKER_TYPE_SHAPE or data.get("path_closed", false)
+			var points = GeometryUtils.ordered_ring_points(data.shape_primitives) if data.marker_type == MARKER_TYPE_SHAPE else data.marker_points
+			if not GeometryUtils.valid_distorted_outline(points, closed):
+				return []
 		result.append(data)
 	return result
 
@@ -536,6 +553,7 @@ func _place_group_template(pos: Vector2) -> void:
 		_do_place_marker(data, false, false)
 	next_id += batch.size()
 	_record_history(GuidesLinesHistory.PlaceGroupRecord.new(self, batch))
+	advance_distortion_seed()
 	if ui:
 		ui.set_group_error("")
 
@@ -574,6 +592,8 @@ func capture_marker_object_as_template(marker) -> bool:
 		"arrow_head_length": marker.arrow_head_length,
 		"arrow_head_angle":  marker.arrow_head_angle,
 	}
+	if not marker.distortion.empty():
+		data["distortion"] = marker.distortion.duplicate(true)
 
 	if marker.marker_type == MARKER_TYPE_LINE:
 		data["show_coordinates"] = marker.show_coordinates
@@ -581,7 +601,7 @@ func capture_marker_object_as_template(marker) -> bool:
 	# For Path: store points relative to the first point so the shape is position-independent
 	if marker.marker_type == MARKER_TYPE_PATH and marker.marker_points.size() > 0:
 		var origin = marker.marker_points[0]
-		if marker.marker_subtype == "Spiral":
+		if marker.marker_subtype == "Spiral" or not marker.distortion.empty():
 			origin = marker.position
 		var rel_points = []
 		for pt in marker.marker_points:
@@ -629,6 +649,7 @@ func capture_marker_object_as_template(marker) -> bool:
 # Select template by index (sets as active for placement).
 func select_template(index: int) -> void:
 	cancel_template_capture()
+	_distortion_cache.clear()
 	active_template_index = index
 	template_rotation_offset = 0.0  # Reset ephemeral rotation on every (re-)select
 	template_scale = 1.0
@@ -727,11 +748,13 @@ func _place_template_marker(pos: Vector2) -> void:
 	if is_group_template():
 		_place_group_template(pos)
 		return
-	if template_scale != 1.0:
+	if template_scale != 1.0 or has_active_distortion() or templates[active_template_index].data.has("distortion"):
 		if parent_mod.Global.Editor.IsSnapping:
 			pos = snap_position_to_grid(pos)
-		var batch = build_template_markers(pos, active_template_index, template_rotation_offset, template_scale)
-		if batch.empty(): return
+		var batch = build_template_markers(pos, active_template_index, template_rotation_offset, template_scale, true)
+		if batch.empty():
+			if ui: ui.set_group_error("Cannot place template at this scale or position.")
+			return
 		var data = batch[0]
 		var snapshots = {}
 		if data.marker_type == MARKER_TYPE_SHAPE:
@@ -741,6 +764,7 @@ func _place_template_marker(pos: Vector2) -> void:
 		_do_place_marker(data)
 		next_id += 1
 		_record_history(GuidesLinesHistory.PlaceMarkerRecord.new(self, data, snapshots))
+		advance_distortion_seed()
 		return
 
 	var tmpl_data = templates[active_template_index]["data"]
@@ -840,7 +864,7 @@ func _get_shape_descriptor_from_marker_data(marker_data: Dictionary) -> Dictiona
 		return {}
 	var points
 	if marker_data.has("shape_primitives"):
-		points = GeometryUtils.compound_segments_to_polygon(marker_data["shape_primitives"])
+		points = GeometryUtils.ordered_ring_points(marker_data.shape_primitives) if marker_data.has("distortion") else GeometryUtils.compound_segments_to_polygon(marker_data.shape_primitives)
 	elif marker_data.get("marker_subtype", "") == "Spiral":
 		var position = marker_data.get("position")
 		if typeof(position) != TYPE_VECTOR2:
@@ -1131,6 +1155,7 @@ func _do_place_marker(marker_data, use_conforming = null, use_wrapping = null):
 		if marker_data.get("path_end_arrow", false):
 			marker.set_property("arrow_head_length", marker_data.get("arrow_head_length", 50.0))
 			marker.set_property("arrow_head_angle", marker_data.get("arrow_head_angle", 30.0))
+	marker.distortion = marker_data.get("distortion", {}).duplicate(true)
 	
 	markers.append(marker)
 	markers_lookup[marker.id] = marker # Add to lookup
@@ -1345,6 +1370,8 @@ func duplicate_marker_at(marker, new_pos: Vector2):
 		"arrow_head_length": marker.arrow_head_length,
 		"arrow_head_angle":  marker.arrow_head_angle,
 	}
+	if not marker.distortion.empty():
+		dup_data["distortion"] = marker.distortion.duplicate(true)
 	if marker.marker_type == MARKER_TYPE_PATH and marker.marker_points.size() > 0:
 		var translated_points = []
 		for pt in marker.marker_points:
@@ -1372,6 +1399,12 @@ func pick_settings_from_marker(marker) -> bool:
 	if ui:
 		ui._set_control_value("ColorPicker", active_color, "color")
 	set_marker_type(marker.marker_type)
+	set_distortion_enabled(not marker.distortion.empty())
+	if distortion_enabled:
+		for key in GeometryUtils.DISTORTION_DEFAULTS:
+			distortion_settings[key] = marker.distortion.settings.get(key, GeometryUtils.DISTORTION_DEFAULTS[key])
+		set_distortion_random(false)
+		if ui: ui.sync_distortion_controls()
 	if marker.marker_type == MARKER_TYPE_LINE:
 		set_angle(marker.angle)
 		set_mirror(marker.mirror)
@@ -1590,6 +1623,137 @@ func _any_vertex_in_shape(points: Array, desc: Dictionary) -> bool:
 func is_spiral_active() -> bool:
 	return (active_marker_type == MARKER_TYPE_SHAPE and active_shape_preset == SHAPE_SPIRAL) or (active_marker_type == MARKER_TYPE_PATH and active_path_subtype == "Spiral")
 
+func has_active_distortion() -> bool:
+	return distortion_enabled and distortion_settings.strength != 0 and active_marker_type != MARKER_TYPE_FILL
+
+func set_distortion_enabled(enabled: bool) -> void:
+	distortion_enabled = enabled
+	if ui: ui.update_overlap_panel_state()
+	if overlay: overlay.update()
+
+func set_distortion_value(value, key: String) -> void:
+	distortion_settings[key] = value
+	if ui:
+		ui.set_distortion_error(GeometryUtils.distortion_settings_error(distortion_settings))
+		if key == "wave": ui.sync_distortion_controls()
+	if overlay: overlay.update()
+
+func set_distortion_random(enabled: bool) -> void:
+	if distortion_random == enabled:
+		return
+	distortion_random = enabled
+	if enabled:
+		_pending_distortion_seeds = [_new_distortion_seed()]
+	if ui: ui.sync_distortion_controls()
+	if overlay: overlay.update()
+
+func _new_distortion_seed() -> int:
+	var seed_value = int(randi() & 0x7fffffff)
+	while seed_value == distortion_settings.seed or seed_value in _pending_distortion_seeds:
+		seed_value = int(randi() & 0x7fffffff)
+	return seed_value
+
+func get_distortion_seed(index: int = 0) -> int:
+	if not distortion_random:
+		return int(distortion_settings.seed)
+	# Keep one preview seed per template item until the entire stamp is placed.
+	while _pending_distortion_seeds.size() <= index:
+		_pending_distortion_seeds.append(_new_distortion_seed())
+	return _pending_distortion_seeds[index]
+
+func advance_distortion_seed() -> void:
+	if distortion_random and has_active_distortion():
+		_pending_distortion_seeds = [_new_distortion_seed()]
+		if ui: ui.sync_distortion_controls()
+		if overlay: overlay.update()
+
+# Resolve the effect before mutating the map. Callers keep the resulting geometry for redo.
+func apply_active_distortion(data: Dictionary, map_rect = null, seed_index: int = 0) -> bool:
+	if not has_active_distortion() and not (distortion_enabled and active_marker_type == MARKER_TYPE_TEMPLATE and data.has("distortion")):
+		return true
+	var settings = distortion_settings.duplicate()
+	if distortion_random:
+		settings.seed = get_distortion_seed(seed_index)
+	var error = _distort_placement(data, map_rect, settings, seed_index)
+	if ui: ui.set_distortion_error(error)
+	return error.empty()
+
+func _distort_placement(data: Dictionary, map_rect, settings: Dictionary, item_index: int) -> String:
+	var base = []
+	var restore_base = settings.strength == 0
+	var closed = data.marker_type == MARKER_TYPE_SHAPE or data.get("path_closed", false)
+	var origin = data.position
+	if data.has("distortion"):
+		for point in data.distortion.base:
+			base.append(Vector2(point[0], point[1]))
+	else:
+		var points = []
+		match data.marker_type:
+			MARKER_TYPE_LINE:
+				if map_rect == null and cached_world:
+					map_rect = cached_world.WorldRect
+				if map_rect == null:
+					return "Distorting a Line requires map bounds."
+				var direction = Vector2.RIGHT.rotated(deg2rad(data.get("angle", 0.0)))
+				var forward = GeometryUtils.get_ray_to_rect_edge(origin, direction, map_rect)
+				if data.get("mirror", false):
+					var backward = GeometryUtils.get_ray_to_rect_edge(origin, -direction, map_rect)
+					if backward[0] != backward[1]:
+						points.append(backward[1])
+						points.append(backward[0])
+				if forward[0] != forward[1]:
+					points.append_array(forward)
+			MARKER_TYPE_SHAPE:
+				if data.has("shape_primitives"):
+					points = GeometryUtils.ordered_ring_points(data.shape_primitives)
+					if points.empty():
+						return "Distortion needs a single continuous shape outline."
+				else:
+					var cell_size = _get_grid_cell_size()
+					if cell_size == null:
+						return "Distorting a Shape requires a map grid."
+					base = GeometryUtils.calculate_polygon_vertices(Vector2.ZERO, data.shape_radius * min(cell_size.x, cell_size.y), data.shape_sides, deg2rad(data.shape_angle))
+			MARKER_TYPE_PATH:
+				points = data.marker_points
+		for point in points:
+			base.append(point - origin)
+	var input = [base, closed, settings]
+	var cached = _distortion_cache.get(item_index, {})
+	if input != cached.get("input"):
+		var result = {"points": base, "error": ""} if restore_base else GeometryUtils.distort_marker(base, closed, settings)
+		cached = {"input": input, "result": result}
+		_distortion_cache[item_index] = cached
+	var result = cached.result
+	if result.error != "":
+		return result.error
+	var world = []
+	for point in result.points:
+		var resolved = origin + point
+		if is_nan(resolved.x) or is_inf(resolved.x) or is_nan(resolved.y) or is_inf(resolved.y) or (not restore_base and not world.empty() and resolved == world.back()):
+			return "Distorted outline is too small for this map position."
+		world.append(resolved)
+	if closed and not GeometryUtils.valid_marker_ring(world):
+		return "Distorted outline is too small for this map position."
+	if restore_base:
+		data.erase("distortion")
+	else:
+		var saved_base = []
+		for point in base:
+			saved_base.append([point.x, point.y])
+		data["distortion"] = {"settings": settings, "base": saved_base}
+		if not result.wave_fit.empty():
+			data.distortion["wave_fit"] = result.wave_fit.duplicate()
+	if data.marker_type == MARKER_TYPE_SHAPE:
+		data["shape_primitives"] = GeometryUtils.points_to_segs(world)
+	else:
+		# A displaced Line is a finite curve and uses the existing Path contract throughout.
+		data["marker_type"] = MARKER_TYPE_PATH
+		data["marker_points"] = world
+		data["path_closed"] = closed
+		data.erase("show_coordinates")
+		data.erase("coordinates")
+	return ""
+
 func spiral_settings() -> Dictionary:
 	return active_shape_spiral if active_marker_type == MARKER_TYPE_SHAPE else active_path_spiral
 
@@ -1673,26 +1837,45 @@ func _place_spiral(pos: Vector2):
 		if LOGGER: LOGGER.warn(result.error)
 		return
 	var final_pos = snap_position_to_grid(pos) if parent_mod.Global.Editor.IsSnapping else pos
-	var points = spiral_points_at(final_pos)
-	if points.empty():
+	var data = build_active_marker_data(final_pos)
+	if data.empty() or not apply_active_distortion(data):
 		return
-	var data = {"id": next_id, "position": final_pos, "marker_type": active_marker_type,
-		"marker_subtype": "Spiral", "spiral_settings": spiral_settings().duplicate(true), "color": active_color}
-	if active_marker_type == MARKER_TYPE_SHAPE:
-		var desc = {"shape_type": "poly", "points": points}
+	if data.marker_type == MARKER_TYPE_SHAPE and (difference_mode or cut_mode or merge_shapes):
+		var desc = _get_shape_descriptor_from_marker_data(data)
 		if _try_apply_non_placing_shape_mode(desc, final_pos):
 			return
-		data["shape_radius"] = spiral_settings().outer_radius
-		data["shape_angle"] = spiral_settings().angle
-		data["shape_sides"] = DEFAULT_SHAPE_SIDES
-		data["shape_primitives"] = GeometryUtils.points_to_segs(points)
-	else:
-		data["marker_points"] = points
-		data["path_closed"] = false
-		data["path_end_arrow"] = active_path_end_arrow
-		data["arrow_head_length"] = active_arrow_head_length
-		data["arrow_head_angle"] = active_arrow_head_angle
 	api_place_marker(data)
+	advance_distortion_seed()
+
+func build_active_marker_data(pos: Vector2) -> Dictionary:
+	var data = {"id": next_id, "position": pos, "marker_type": active_marker_type, "color": active_color}
+	if active_marker_type == MARKER_TYPE_LINE:
+		data["angle"] = active_angle
+		data["mirror"] = active_mirror
+		data["show_coordinates"] = show_coordinates
+	elif active_marker_type == MARKER_TYPE_SHAPE:
+		data["shape_radius"] = active_shape_radius
+		data["shape_angle"] = active_shape_angle
+		data["shape_sides"] = active_shape_sides
+	if is_spiral_active():
+		var settings = spiral_settings()
+		var points = spiral_points_at(pos)
+		if points.empty():
+			return {}
+		data["marker_subtype"] = "Spiral"
+		data["spiral_settings"] = settings.duplicate()
+		if active_marker_type == MARKER_TYPE_SHAPE:
+			data["shape_radius"] = settings.outer_radius
+			data["shape_angle"] = settings.angle
+			data["shape_sides"] = DEFAULT_SHAPE_SIDES
+			data["shape_primitives"] = GeometryUtils.points_to_segs(points)
+		else:
+			data["marker_points"] = points
+			data["path_closed"] = false
+			data["path_end_arrow"] = active_path_end_arrow
+			data["arrow_head_length"] = active_arrow_head_length
+			data["arrow_head_angle"] = active_arrow_head_angle
+	return data
 
 # Return true if the two shapes have any overlapping area:
 # edges intersect OR one shape is fully contained inside the other.
@@ -1778,6 +1961,8 @@ func _snapshot_overlapping_shapes(desc: Dictionary, include_meta: bool = false) 
 		if not _shape_overlaps_descriptor(marker, desc, cell_size):
 			continue
 		var snap = {"primitives": marker.get_primitives().duplicate(true), "position": marker.position}
+		if not marker.distortion.empty():
+			snap["distortion"] = marker.distortion.duplicate(true)
 		if include_meta:
 			snap["color"] = marker.color
 			snap["saved_marker"] = marker.Save()
@@ -1788,6 +1973,8 @@ func _snapshot_overlapping_shapes(desc: Dictionary, include_meta: bool = false) 
 func _shape_overlaps_descriptor(marker, desc: Dictionary, cell_size) -> bool:
 	var bounds = marker.get_geometry_bounds(null, cell_size)
 	if bounds == null or not bounds.intersects(GeometryUtils.polygon_intersection_bounds(desc.points), true): return false
+	if not marker.distortion.empty():
+		return _shapes_overlap(desc, _get_shape_descriptor(marker, cell_size))
 	for points in GeometryUtils.split_segments_into_chains(marker.get_primitives()):
 		if points.size() >= 3 and _shapes_overlap(desc, {"shape_type": "poly", "points": points}): return true
 	return false
@@ -2041,6 +2228,7 @@ func _do_apply_cut(cut_desc: Dictionary, replay_created: Array = []) -> Dictiona
 		marker.cached_draw_data = {}
 		marker.marker_subtype = ""
 		marker.spiral_settings = {}
+		marker.distortion = {}
 		marker._dirty = true
 		dirty = true
 		if LOGGER:
@@ -2097,7 +2285,6 @@ func _undo_cut(snapshots: Dictionary, deleted_ids: Array, created_markers_data: 
 			marker.Load(snap.saved_marker)
 			marker.color = snap.color
 			marker.update_opacity(_current_opacity())
-			marker.set_primitives(snap.primitives.duplicate(true))
 			markers.append(marker)
 			markers_lookup[sid] = marker
 			if sid >= next_id:
@@ -2111,7 +2298,6 @@ func _undo_cut(snapshots: Dictionary, deleted_ids: Array, created_markers_data: 
 				marker.Load(snap.saved_marker)
 				marker.color = snap.color
 				marker.update_opacity(_current_opacity())
-				marker.set_primitives(snap.primitives.duplicate(true))
 				marker._dirty = true
 				if LOGGER:
 					LOGGER.debug("Cut undo: restored Shape marker id=%d" % sid)
@@ -2181,6 +2367,8 @@ func set_marker_type(marker_type):
 		if ui:
 			ui.release_text_focus()
 		cancel_template_capture()
+	if active_marker_type != marker_type:
+		_distortion_cache.clear()
 	active_marker_type = marker_type
 	load_type_settings(marker_type)
 	if ui: ui.sync_type_selector_to_active_type()
@@ -2225,6 +2413,11 @@ func set_path_end_arrow(enabled):
 	active_path_end_arrow = enabled
 	type_settings[MARKER_TYPE_PATH]["end_arrow"] = enabled
 	if ui: ui._update_path_end_arrow_checkbox()
+	if overlay: overlay.update()
+
+func set_close_path_as_shape(enabled: bool) -> void:
+	close_path_as_shape = enabled
+	if ui: ui.set_path_shape_error("")
 	if overlay: overlay.update()
 
 func set_angle(value):

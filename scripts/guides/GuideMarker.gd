@@ -10,6 +10,7 @@ var position = Vector2.ZERO
 var marker_type = "Line"  # Type of marker (Line, Shape, Path)
 var marker_subtype = ""
 var spiral_settings = {}  # Construction metadata; never replaces modified geometry.
+var distortion = {}  # Local base points and settings; actual geometry remains authoritative.
 var angle = 0.0  # Line angle in degrees (0-360) [Line only]
 var shape_radius = 1.0  # Shape radius in grid cells (circumradius) [Shape only]
 var shape_angle = 0.0  # Shape rotation angle in degrees (0-360) [Shape only]
@@ -154,7 +155,7 @@ func set_property(prop, value):
 					for seg in segments:
 						seg.a += delta
 						seg.b += delta
-					set_primitives(segments)
+					set_primitives(segments, distortion)
 				elif marker_type == "Path":
 					for i in range(marker_points.size()):
 						marker_points[i] += delta
@@ -204,13 +205,15 @@ func get_draw_data(map_rect, cell_size):
 ## Clears Clip/Cut/Difference state; the next get_draw_data() rebuilds primitives
 ## from shape parameters (because the primitives key is now absent).
 func clear_clip():
+	distortion = {}
 	cached_draw_data.erase("primitives")
 	cached_draw_data.erase("polygon")
 	_dirty = true
 
 ## Set the current segments (outline + diff fills merged into one list).
 ## Called by GuidesLinesTool after any Clip / Cut / Difference operation.
-func set_primitives(segs: Array):
+func set_primitives(segs: Array, saved_distortion: Dictionary = {}):
+	distortion = saved_distortion.duplicate(true)
 	cached_draw_data["primitives"] = segs
 	cached_draw_data.erase("polygon")
 	cached_draw_data.erase("bounds")
@@ -256,7 +259,7 @@ func get_geometry_bounds(map_rect, cell_size):
 # Derived geometry only; callers replace segments through set_primitives().
 func get_polygon() -> Array:
 	if not cached_draw_data.has("polygon"):
-		cached_draw_data["polygon"] = GeometryUtils.compound_segments_to_polygon(get_primitives())
+		cached_draw_data["polygon"] = GeometryUtils.compound_segments_to_polygon(get_primitives()) if distortion.empty() else GeometryUtils.ordered_ring_points(get_primitives())
 	return cached_draw_data["polygon"]
 
 func _recalculate_geometry(map_rect, cell_size):
@@ -318,6 +321,8 @@ func Save():
 	if marker_subtype == "Spiral":
 		data["marker_subtype"] = marker_subtype
 		data["spiral_settings"] = spiral_settings.duplicate(true)
+	if not distortion.empty():
+		data["distortion"] = distortion.duplicate(true)
 	
 	# Add type-specific parameters
 	if marker_type == "Line":
@@ -347,6 +352,10 @@ func Save():
 
 # Deserialize marker data from map file (current format only)
 func Load(data):
+	if data.has("distortion"):
+		var kind = data.get("marker_type")
+		if not kind in ["Path", "Shape"] or not GeometryUtils.valid_distortion(data.distortion, 3 if kind == "Shape" or data.get("path_closed", false) else 2):
+			return false
 	if not data.get("marker_subtype", "") in ["", "Spiral"] or not data.get("spiral_settings", {}) is Dictionary:
 		return false
 	if data.get("marker_subtype", "") == "Spiral" and not data.get("marker_type") in ["Shape", "Path"]:
@@ -415,6 +424,7 @@ func Load(data):
 			arrow_head_angle = data.get("arrow_head_angle", 30.0)
 	
 	# Common parameters
+	distortion = data.get("distortion", {}).duplicate(true)
 	if data.has("color"):
 		if data.color is String:
 			color = Color(data.color.lstrip("#"))

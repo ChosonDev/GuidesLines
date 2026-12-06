@@ -38,8 +38,7 @@ func handle_path_placement(pos):
 	var first_point = tool.path_temp_points[0]
 	if final_pos.distance_to(first_point) < 30.0 and tool.path_temp_points.size() >= 3:
 		var point_count = tool.path_temp_points.size()
-		finalize_path_marker(true)
-		if tool.LOGGER:
+		if finalize_path_marker(true) and tool.LOGGER:
 			tool.LOGGER.info("Path closed with %d points" % [point_count])
 		return
 
@@ -50,37 +49,55 @@ func handle_path_placement(pos):
 	tool.update_ui()
 
 # Finalize path marker — called on RMB (open) or when path is closed.
-func finalize_path_marker(closed):
+func finalize_path_marker(closed) -> bool:
 	if not tool.path_placement_active or tool.path_temp_points.size() < 2:
 		cancel_path_placement()
-		return
+		return false
+	var points = tool.path_temp_points
+	if closed and tool.close_path_as_shape and not tool.GeometryUtils.valid_marker_ring(points):
+		if tool.ui: tool.ui.set_path_shape_error("A Shape needs 3–1024 points and a closed outline without crossing or degenerate edges.")
+		return false
+	var marker_data = build_path_marker_data(points, closed)
+	if tool.ui: tool.ui.set_path_shape_error("")
+	if not tool.apply_active_distortion(marker_data):
+		return false
+	tool._do_place_marker(marker_data, false, false)
+	tool.next_id += 1
+	tool._record_history(GuidesLinesHistory.PlaceMarkerRecord.new(tool, marker_data, {}, false, false))
+	tool.advance_distortion_seed()
+	cancel_path_placement()
+	return true
 
-	var marker_data = {
-		"position": tool.path_temp_points[0],  # First point is marker position
+func build_path_marker_data(points: Array, closed: bool) -> Dictionary:
+	if closed and tool.close_path_as_shape:
+		var cell_size = tool._get_grid_cell_size()
+		var radius = 1.0
+		if cell_size != null and min(cell_size.x, cell_size.y) > 0:
+			var bounds = tool.GeometryUtils.polygon_intersection_bounds(points)
+			radius = max(0.001, bounds.size.length() * 0.5 / min(cell_size.x, cell_size.y))
+		return {"position": points[0], "marker_type": tool.MARKER_TYPE_SHAPE, "id": tool.next_id,
+			"color": tool.active_color, "shape_radius": radius, "shape_angle": 0.0,
+			"shape_sides": int(clamp(points.size(), 3, 64)), "shape_primitives": tool.GeometryUtils.points_to_segs(points)}
+	return {
+		"position": points[0],
 		"marker_type": tool.MARKER_TYPE_PATH,
 		"color": tool.active_color,
 		"id": tool.next_id,
-		"marker_points": tool.path_temp_points.duplicate(),
+		"marker_points": points.duplicate(),
 		"path_closed": closed,
 		"path_end_arrow": tool.active_path_end_arrow,
 		"arrow_head_length": tool.active_arrow_head_length,
 		"arrow_head_angle": tool.active_arrow_head_angle
 	}
 
-	tool._do_place_marker(marker_data)
-	tool.next_id += 1
-
-	if tool.LOGGER:
-		tool.LOGGER.debug("Adding path marker to history (id: %d)" % [marker_data["id"]])
-	tool._record_history(GuidesLinesHistory.PlaceMarkerRecord.new(tool, marker_data))
-
-	cancel_path_placement()
-
 # Cancel path placement — ESC or marker type switched away from Path.
 func cancel_path_placement():
 	tool.path_placement_active = false
 	tool.path_temp_points = []
 	tool.path_preview_point = null
+	if tool.ui:
+		tool.ui.set_path_shape_error("")
+		tool.ui.set_distortion_wave_preview([])
 	tool.update_ui()
 	if tool.overlay:
 		tool.overlay.update()

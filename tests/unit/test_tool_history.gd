@@ -6,6 +6,203 @@ var api
 var last_record
 var deleted_ids = []
 
+func test_marker_distortion_random_keeps_preview_seed_until_successful_placement():
+	tool.set_distortion_enabled(true)
+	tool.set_distortion_value(42, "seed")
+	tool.set_distortion_random(true)
+	var first_seed = tool.get_distortion_seed()
+	var preview = tool.build_active_marker_data(Vector2.ZERO)
+	assert_true(tool.apply_active_distortion(preview))
+	assert_eq(preview.distortion.settings.seed, first_seed)
+	tool.set_distortion_value(256.0, "strength")
+	tool.place_marker(Vector2.ZERO)
+	assert_eq(tool.markers.size(), 0)
+	assert_eq(tool.get_distortion_seed(), first_seed)
+	tool.set_distortion_value(32.0, "strength")
+	tool.place_marker(Vector2.ZERO)
+	assert_eq_deep(tool.markers[0].marker_points, preview.marker_points)
+	assert_eq(tool.markers[0].distortion.settings.seed, first_seed)
+	var second_seed = tool.get_distortion_seed()
+	assert_ne(second_seed, first_seed)
+	last_record.undo()
+	last_record.redo()
+	assert_eq(tool.get_distortion_seed(), second_seed)
+	assert_eq(tool.markers[0].distortion.settings.seed, first_seed)
+	tool.place_marker(Vector2(0, 500))
+	assert_eq(tool.markers[1].distortion.settings.seed, second_seed)
+
+	tool.set_marker_type("Template")
+	tool.start_group_capture()
+	tool.template_group_ids = {tool.markers[0].id: true, tool.markers[1].id: true}
+	assert_true(tool.save_group_template())
+	var stamp = Vector2(0, -500)
+	var group = tool.build_group_markers(stamp)
+	var group_seeds = [group[0].distortion.settings.seed, group[1].distortion.settings.seed]
+	assert_ne(group_seeds[0], group_seeds[1])
+	assert_eq_deep(tool.build_group_markers(stamp), group)
+	tool.place_marker(stamp)
+	assert_eq(tool.markers.size(), 4)
+	assert_eq(tool.markers[2].distortion.settings.seed, group_seeds[0])
+	assert_eq(tool.markers[3].distortion.settings.seed, group_seeds[1])
+	assert_false(tool.get_distortion_seed() in group_seeds)
+	tool.set_distortion_random(false)
+	assert_eq(tool.get_distortion_seed(), 42)
+	tool.set_distortion_random(true)
+	assert_true(tool.pick_settings_from_marker(tool.markers[0]))
+	assert_false(tool.distortion_random)
+	assert_eq(tool.get_distortion_seed(), first_seed)
+
+func test_marker_distortion_shares_geometry_across_placement_templates_history_and_api():
+	var geometry = tool.GeometryUtils
+	var settings = geometry.DISTORTION_DEFAULTS.duplicate()
+	var straight = [Vector2.ZERO, Vector2(512, 0)]
+	var curve = geometry.distort_marker(straight, false, settings).points
+	assert_gt(curve.size(), 2)
+	assert_eq_deep(geometry.distort_marker([straight[0], Vector2(31, 0), straight[1]], false, settings).points, curve)
+	assert_eq(curve.front(), straight.front())
+	assert_eq(curve.back(), straight.back())
+	settings.pin_endpoints = false
+	assert_eq_deep(geometry.distort_marker(straight, false, settings).points, curve)
+	settings.seed = 134
+	assert_ne(geometry.distort_marker(straight, false, settings).points, curve)
+	assert_gt(geometry.distort_marker([Vector2.ZERO, Vector2(1, 0)], false, settings).points.size(), 2)
+	assert_ne(geometry.distort_marker([Vector2.ZERO, Vector2(100000, 0)], false, settings).error, "")
+	settings.strength = 0
+	assert_eq_deep(geometry.distort_marker(straight, false, settings).points, straight)
+	settings.strength = settings.wavelength
+	assert_ne(geometry.distort_marker(straight, false, settings).error, "")
+	var crossing = [Vector2(-100, -100), Vector2(100, 100), Vector2(100, -100), Vector2(-100, 100)]
+	assert_ne(geometry.distort_marker(crossing, true, geometry.DISTORTION_DEFAULTS).error, "")
+
+	tool.set_distortion_enabled(true)
+	tool.active_mirror = true
+	tool.place_marker(Vector2.ZERO)
+	var line_curve = tool.markers[0]
+	assert_eq(line_curve.marker_type, "Path")
+	assert_eq(line_curve.marker_points.front(), Vector2(-2000, 0))
+	assert_eq(line_curve.marker_points.back(), Vector2(2000, 0))
+	var query = api.find_nearest_marker_by_geometry(line_curve.marker_points[100], 1.0)
+	assert_eq(query.id, line_curve.id)
+	assert_false(query.distortion.empty())
+	assert_true(tool.capture_marker_object_as_template(line_curve))
+	tool.set_marker_type("Template")
+	var anchor = Vector2(0, 500)
+	var transformed = tool.build_template_markers(anchor, 0, 90.0, 1.5)
+	assert_eq(transformed[0].distortion.settings.strength, 48.0)
+	assert_eq(transformed[0].marker_points.front(), anchor + Vector2(-3000, 0).rotated(PI * 0.5))
+	tool.set_distortion_value(0.0, "strength")
+	var restored_base = tool.build_template_markers(anchor, 0, 0.0, 1.0, true)[0]
+	assert_false(restored_base.has("distortion"))
+	assert_lt(restored_base.marker_points.front().distance_to(anchor + Vector2(-2000, 0)), 0.001)
+	tool.set_distortion_value(32.0, "strength")
+
+	tool.set_marker_type("Shape")
+	tool.set_shape_preset(tool.SHAPE_SQUARE)
+	var square_pos = Vector2(300, 300)
+	var preview = tool.build_active_marker_data(square_pos)
+	assert_true(tool.apply_active_distortion(preview))
+	tool.place_marker(square_pos)
+	var square = tool.markers.back()
+	var placed = square.Save()
+	assert_eq_deep(square.get_primitives(), preview.shape_primitives)
+	assert_eq_deep(api.get_shape_polygon(square.id).polygon, geometry.ordered_ring_points(preview.shape_primitives))
+	var closed = geometry.ordered_ring_points(square.get_primitives())
+	assert_eq(closed.front(), preview.shape_primitives.back().b)
+	last_record.undo()
+	last_record.redo()
+	assert_eq_deep(tool.markers.back().Save(), placed)
+	var persistence = tool.GuidesLinesPersistence.new()
+	persistence._mod = tool.parent_mod
+	var saved = {}
+	persistence.save_map(saved)
+	assert_true(persistence.load_map(JSON.parse(JSON.print(saved)).result))
+	assert_eq_deep(tool.markers.back().Save().distortion, JSON.parse(JSON.print(placed.distortion)).result)
+	assert_gt(api.get_shape_polygon(square.id).polygon.size(), 4)
+	assert_eq(api.get_build_preview_target(square_pos).kind, "Fill")
+	var cutter = shape_data(tool.next_id, square_pos + Vector2(60, 0))
+	cutter.shape_radius = 1.0
+	assert_false(api.apply_marker_geometry(cutter, "Difference").empty())
+	assert_true(tool.markers.back().distortion.empty())
+	last_record.undo()
+	assert_false(tool.markers.back().distortion.empty())
+	tool.set_shape_preset(tool.SHAPE_SPIRAL)
+	var spiral = tool.build_active_marker_data(Vector2(-300, -300))
+	assert_true(tool.apply_active_distortion(spiral))
+	tool.set_marker_type("Path")
+	tool.active_path_end_arrow = true
+	tool.place_marker(Vector2(0, -500))
+	tool.place_marker(Vector2(512, -500))
+	tool.placement.finalize_path_marker(false)
+	var path = tool.markers.back()
+	assert_true(path.path_end_arrow)
+	assert_eq_deep(api.get_marker(path.id).distortion, path.distortion)
+	tool.start_group_capture()
+	tool.template_group_ids = {square.id: true, path.id: true}
+	assert_true(tool.save_group_template())
+	var group = tool.build_template_markers(Vector2.ZERO, tool.active_template_index, 90.0, 0.5)
+	assert_eq(group.size(), 2)
+	assert_eq(group[0].distortion.settings.wavelength, 128.0)
+	assert_eq(group[1].distortion.settings.wavelength, 128.0)
+	persistence._mod = null
+
+func test_marker_distortion_wave_and_close_path_as_shape():
+	var geometry = tool.GeometryUtils
+	var settings = geometry.DISTORTION_DEFAULTS.duplicate()
+	settings.wave = true
+	var line = [Vector2.ZERO, Vector2(1024, 0)]
+	var wave = geometry.distort_marker(line, false, settings).points
+	assert_almost_eq(wave[20].y, 32.0, 0.001)
+	assert_almost_eq(wave[28].y, -32.0, 0.001)
+	assert_eq(wave.front(), line.front())
+	assert_eq(wave.back(), line.back())
+	settings.phase = 90.0
+	assert_almost_eq(geometry.distort_marker(line, false, settings).points[16].y, 32.0, 0.001)
+	settings.seed = 10
+	assert_ne(geometry.distort_marker(line, false, settings).points, wave)
+
+	tool.set_marker_type("Path")
+	var ring = [Vector2.ZERO, Vector2(300, 0), Vector2(300, 300), Vector2(0, 300)]
+	for point in ring + [ring[0]]:
+		tool.place_marker(point)
+	assert_eq(tool.markers.back().marker_type, "Path")
+	assert_true(tool.markers.back().path_closed)
+	tool.set_close_path_as_shape(true)
+	for point in ring + [ring[0]]:
+		tool.place_marker(point)
+	var plain = tool.markers.back()
+	assert_eq(plain.marker_type, "Shape")
+	assert_eq_deep(api.get_shape_polygon(plain.id).polygon, ring)
+	assert_eq(tool.active_marker_type, "Path")
+	last_record.undo()
+	assert_eq(tool.markers.size(), 1)
+	last_record.redo()
+	assert_eq_deep(api.get_shape_polygon(plain.id).polygon, ring)
+
+	tool.set_distortion_enabled(true)
+	tool.set_distortion_value(true, "wave")
+	var preview = tool.placement.build_path_marker_data(ring, true)
+	if not tool.apply_active_distortion(preview):
+		assert_true(false, tool._distortion_cache[0].result.error)
+		return
+	for point in ring + [ring[0]]:
+		tool.place_marker(point)
+	var distorted = tool.markers.back()
+	assert_eq(distorted.marker_type, "Shape")
+	assert_eq_deep(distorted.get_primitives(), preview.shape_primitives)
+	assert_true(distorted.distortion.settings.wave)
+	assert_eq(distorted.get_primitives().front().a, distorted.get_primitives().back().b)
+	tool.place_marker(line[0])
+	tool.place_marker(line[1])
+	assert_true(tool.placement.finalize_path_marker(false))
+	assert_eq(tool.markers.back().marker_type, "Path")
+	assert_eq_deep(tool.markers.back().marker_points, wave)
+
+	var before = tool.markers.size()
+	for point in [ring[0], ring[2], ring[1], ring[3], ring[0]]:
+		tool.place_marker(point)
+	assert_eq(tool.markers.size(), before)
+	assert_true(tool.path_placement_active)
+
 func _count_fill_queries():
 	var script = GDScript.new()
 	script.source_code = 'extends "' + mod_root.plus_file("scripts/tool/GuidesLinesFill.gd") + '"\nvar computations = 0\nfunc _init(owner).(owner):\n\tpass\nfunc _compute_fill_polygon(position: Vector2, hits: Array, quiet: bool = false) -> Array:\n\tcomputations += 1\n\treturn ._compute_fill_polygon(position, hits, quiet)\n'

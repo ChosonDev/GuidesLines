@@ -9,6 +9,251 @@ const SPIRAL_DEFAULTS = {"outer_radius": 6.0, "inner_radius": 1.0, "turns": 2.0,
 	"clockwise": true, "angle": 0.0, "width": 1.0, "reverse": false, "size_by": "radius"}
 const SPIRAL_MAX_STEPS = 512
 
+const DISTORTION_DEFAULTS = {"strength": 32.0, "wavelength": 256.0, "smoothness": 0.75,
+	"seed": 0, "wave": false, "phase": 0.0}
+const DISTORTION_MAX_POINTS = 1024
+const DISTORTION_EPS = 0.001
+
+static func distortion_settings_error(settings) -> String:
+	if not settings is Dictionary:
+		return "Invalid distortion settings."
+	for key in ["strength", "wavelength", "smoothness", "seed"]:
+		var value = settings.get(key)
+		if not (value is int or value is float) or is_nan(value) or is_inf(value):
+			return "Distortion requires finite numbers."
+	if abs(settings.seed) > 2147483647 or floor(settings.seed) != settings.seed:
+		return "Invalid distortion seed."
+	var phase = settings.get("phase", 0.0)
+	if not settings.get("wave", false) is bool or not (phase is int or phase is float) or is_nan(phase) or is_inf(phase):
+		return "Invalid wave settings."
+	if settings.wavelength <= 0 or settings.strength < 0 or settings.strength > settings.wavelength * 0.5:
+		return "Use a positive scale and strength of at most half the scale."
+	if settings.smoothness < 0 or settings.smoothness > 1:
+		return "Smoothness must be between 0 and 1."
+	return ""
+
+# Input and output are in marker-local world pixels. Closed paths omit the duplicate last point.
+static func distort_marker(base: Array, closed: bool, settings: Dictionary) -> Dictionary:
+	var error = distortion_settings_error(settings)
+	if error != "":
+		return {"points": [], "error": error}
+	if settings.strength == 0:
+		return {"points": base, "error": ""}
+	if base.size() > DISTORTION_MAX_POINTS:
+		return {"points": [], "error": "Distortion exceeds 1024 base points. Use a simpler outline."}
+	for point in base:
+		if not point is Vector2 or is_nan(point.x) or is_inf(point.x) or is_nan(point.y) or is_inf(point.y):
+			return {"points": [], "error": "Distortion requires finite points."}
+	var points = _distortion_points(base, closed)
+	if points.size() < (3 if closed else 2):
+		return {"points": [], "error": "Distortion needs a non-degenerate outline."}
+	var edges = points.size() if closed else points.size() - 1
+	var lengths = []
+	var normals = []
+	var total = 0.0
+	for i in range(edges):
+		var edge = points[(i + 1) % points.size()] - points[i]
+		var length = edge.length()
+		if length < DISTORTION_EPS or is_inf(length):
+			return {"points": [], "error": "Distortion needs non-degenerate edges."}
+		lengths.append(length)
+		normals.append(Vector2(-edge.y, edge.x) / length)
+		total += length
+	# ponytail: fixed samples per scale bound render and topology costs. Use adaptive sampling
+	# if larger outlines need finer detail.
+	var wavelength = settings.wavelength
+	var wave = settings.get("wave", false)
+	var wave_fit = {}
+	if wave and closed:
+		# Fit whole cycles so the offset and its slope agree across the seam.
+		wave_fit = _fit_closed_wave(total, wavelength)
+		wavelength = wave_fit.period
+	var spacing = wavelength / 16.0
+	if total / spacing > DISTORTION_MAX_POINTS:
+		return {"points": [], "error": "Distortion exceeds 1024 points. Increase scale or shorten the outline."}
+	var noise = null
+	var wave_phase = deg2rad(fposmod(settings.get("phase", 0.0), 360.0))
+	if wave:
+		if settings.seed != 0:
+			var rng = RandomNumberGenerator.new()
+			rng.seed = int(settings.seed)
+			wave_phase += rng.randf() * TAU
+	else:
+		noise = OpenSimplexNoise.new()
+		noise.seed = int(settings.seed)
+		noise.period = 1.0
+		noise.octaves = 3
+		noise.persistence = lerp(0.65, 0.0, float(settings.smoothness))
+	var radius = total / (TAU * settings.wavelength)
+	var distance = 0.0
+	var output = []
+	for i in range(edges):
+		var length = lengths[i]
+		var count = max(2, int(ceil(length / spacing)))
+		if output.size() + count + (0 if closed else 1) > DISTORTION_MAX_POINTS:
+			return {"points": [], "error": "Distortion exceeds 1024 points. Increase scale or simplify the outline."}
+		var normal = normals[i]
+		var incoming = normals[(i + edges - 1) % edges] if closed or i > 0 else normal
+		var outgoing = normals[(i + 1) % edges] if closed or i < edges - 1 else normal
+		# Keep sharp corners in place. Blend the normal at gentler joins over up to one sample interval.
+		var start_normal = (incoming + normal).normalized() if incoming.dot(normal) > 0.9 else Vector2.ZERO
+		var end_normal = (outgoing + normal).normalized() if outgoing.dot(normal) > 0.9 else Vector2.ZERO
+		var blend = min(length * 0.5, spacing)
+		var corner_blend = min(length * 0.5, max(spacing, settings.strength * 2.0)) if wave else blend
+		var start_blend = corner_blend if start_normal == Vector2.ZERO else blend
+		var end_blend = corner_blend if end_normal == Vector2.ZERO else blend
+		for j in range(count + (1 if not closed and i == edges - 1 else 0)):
+			var t = float(j) / count
+			var along = t * length
+			var s = distance + along
+			var phase = TAU * s / total
+			var value = sin(TAU * s / wavelength + wave_phase) if wave else (
+				noise.get_noise_2d(cos(phase) * radius, sin(phase) * radius) if closed else noise.get_noise_2d(s / wavelength, 0.5))
+			var direction = start_normal.linear_interpolate(normal, smoothstep(0.0, start_blend, along))
+			if along > length * 0.5:
+				direction = end_normal.linear_interpolate(normal, smoothstep(0.0, end_blend, length - along))
+			if not closed:
+				value *= smoothstep(0.0, min(total * 0.5, wavelength * 0.5), min(s, total - s))
+			output.append(points[i].linear_interpolate(points[(i + 1) % points.size()], t) + direction * clamp(value, -1.0, 1.0) * settings.strength)
+		distance += length
+	if not closed:
+		output[0] = base.front()
+		output[output.size() - 1] = base.back()
+	if closed and not valid_marker_ring(output):
+		return {"points": [], "error": "Distortion creates intersecting or degenerate edges. Reduce strength."}
+	return {"points": output, "error": "", "wave_fit": wave_fit}
+
+static func _distortion_points(base: Array, closed: bool) -> Array:
+	var points = []
+	for point in base:
+		if points.empty() or point.distance_to(points.back()) > DISTORTION_EPS:
+			while points.size() >= 2 and _distortion_collinear(points[points.size() - 2], points.back(), point):
+				points.pop_back()
+			points.append(point)
+	if closed and points.size() > 1 and points.front().distance_to(points.back()) <= DISTORTION_EPS:
+		points.pop_back()
+	while closed and points.size() > 2 and _distortion_collinear(points[points.size() - 2], points.back(), points.front()):
+		points.pop_back()
+	while closed and points.size() > 2 and _distortion_collinear(points.back(), points.front(), points[1]):
+		points.pop_front()
+	return points
+
+static func _fit_closed_wave(length: float, wavelength: float) -> Dictionary:
+	var cycles = max(1.0, round(length / wavelength))
+	return {"cycles": cycles, "period": length / cycles}
+
+static func distortion_wave_fit(distortion: Dictionary) -> Dictionary:
+	if distortion.has("wave_fit"):
+		return distortion.wave_fit
+	# Wave markers saved before the readout kept the original points and scale.
+	var base = []
+	for point in distortion.base:
+		base.append(Vector2(point[0], point[1]))
+	var points = _distortion_points(base, true)
+	if points.size() < 3:
+		return {}
+	var length = 0.0
+	for i in range(points.size()):
+		length += points[i].distance_to(points[(i + 1) % points.size()])
+	if is_nan(length) or is_inf(length) or length <= 0.0:
+		return {}
+	var fit = _fit_closed_wave(length, distortion.settings.wavelength)
+	return fit if fit.cycles <= DISTORTION_MAX_POINTS / 16 else {}
+
+static func _distortion_collinear(a: Vector2, b: Vector2, c: Vector2) -> bool:
+	return (b - a).dot(c - b) > 0.0 and b.distance_to(closest_point_on_segment(b, a, c)) <= DISTORTION_EPS
+
+static func valid_distorted_outline(points: Array, closed: bool) -> bool:
+	if closed:
+		return valid_marker_ring(points)
+	if points.size() < 2 or points.size() > DISTORTION_MAX_POINTS:
+		return false
+	for i in range(points.size()):
+		var point = points[i]
+		if is_nan(point.x) or is_inf(point.x) or is_nan(point.y) or is_inf(point.y) or (i > 0 and point == points[i - 1]):
+			return false
+	return true
+
+static func valid_marker_ring(points: Array) -> bool:
+	if points.size() < 3 or points.size() > DISTORTION_MAX_POINTS:
+		return false
+	var local = []
+	for point in points:
+		local.append(point - points[0])
+	points = local
+	var bounds = []
+	var bucket_size = DISTORTION_EPS
+	for i in range(points.size()):
+		var a = points[i]
+		var b = points[(i + 1) % points.size()]
+		if is_nan(a.x) or is_inf(a.x) or is_nan(a.y) or is_inf(a.y):
+			return false
+		var length = a.distance_to(b)
+		if is_inf(length) or length <= DISTORTION_EPS:
+			return false
+		bounds.append(Rect2(a, Vector2.ZERO).expand(b).grow(DISTORTION_EPS))
+		bucket_size = max(bucket_size, length + 2.0 * DISTORTION_EPS)
+	# ponytail: longest-edge buckets keep each insertion bounded. Dense buckets
+	# still compare pairs; use a spatial tree if mixed edge lengths become costly.
+	var buckets = {}
+	for i in range(points.size()):
+		var a = points[i]
+		var b = points[(i + 1) % points.size()]
+		var first = (bounds[i].position / bucket_size).floor()
+		var last = (bounds[i].end / bucket_size).floor()
+		var candidates = {}
+		for x in range(int(first.x), int(last.x) + 1):
+			for y in range(int(first.y), int(last.y) + 1):
+				var key = Vector2(x, y)
+				if not buckets.has(key):
+					buckets[key] = []
+				for j in buckets[key]:
+					if i - j > 1 and i - j < points.size() - 1:
+						candidates[j] = true
+				buckets[key].append(i)
+		for j in candidates:
+			if not bounds[i].intersects(bounds[j], true):
+				continue
+			var c = points[j]
+			var d = points[(j + 1) % points.size()]
+			if Geometry.segment_intersects_segment_2d(a, b, c, d) != null:
+				return false
+			if closest_point_on_segment(a, c, d).distance_to(a) <= DISTORTION_EPS or closest_point_on_segment(b, c, d).distance_to(b) <= DISTORTION_EPS or closest_point_on_segment(c, a, b).distance_to(c) <= DISTORTION_EPS or closest_point_on_segment(d, a, b).distance_to(d) <= DISTORTION_EPS:
+				return false
+	return not Geometry.triangulate_polygon(PoolVector2Array(points)).empty()
+
+static func ordered_ring_points(segments: Array) -> Array:
+	var points = []
+	for i in range(segments.size()):
+		if segments[i].b != segments[(i + 1) % segments.size()].a:
+			return []
+		points.append(segments[i].a)
+	return points
+
+static func valid_distortion(data, minimum: int) -> bool:
+	if not data is Dictionary or distortion_settings_error(data.get("settings")) != "" or data.settings.strength <= 0:
+		return false
+	var base = data.get("base")
+	if not base is Array or base.size() < minimum or base.size() > DISTORTION_MAX_POINTS:
+		return false
+	for point in base:
+		if not point is Array or point.size() != 2:
+			return false
+		for coordinate in point:
+			if not (coordinate is int or coordinate is float) or is_nan(coordinate) or is_inf(coordinate) or abs(coordinate) > 3.4e38:
+				return false
+	if data.has("wave_fit"):
+		var fit = data.wave_fit
+		if minimum != 3 or not data.settings.get("wave", false) or not fit is Dictionary:
+			return false
+		var cycles = fit.get("cycles")
+		var period = fit.get("period")
+		if not (cycles is int or cycles is float) or not (period is int or period is float):
+			return false
+		if cycles < 1 or cycles > DISTORTION_MAX_POINTS / 16 or floor(cycles) != cycles or is_nan(period) or is_inf(period) or period <= 0:
+			return false
+	return true
+
 static func spiral_error(settings, closed: bool = false) -> String:
 	if not settings is Dictionary:
 		return "Spiral settings must be a dictionary."

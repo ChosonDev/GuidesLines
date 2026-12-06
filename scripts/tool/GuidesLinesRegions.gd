@@ -46,8 +46,9 @@ func _sync(source_tool) -> bool:
 			_markers[marker.id].marker = marker
 			current[marker.id] = _markers[marker.id]
 			continue
+		var contours = source_tool.GeometryUtils.normalized_contours(marker.get_primitives()) if marker.distortion.empty() else [points]
 		current[marker.id] = {"points": points.duplicate(), "pool": PoolVector2Array(points), "bounds": bounds, "marker": marker,
-			"hash": var2bytes(points).hex_encode().sha256_text(), "contours": source_tool.GeometryUtils.normalized_contours(marker.get_primitives())}
+			"hash": var2bytes(points).hex_encode().sha256_text(), "contours": contours}
 	var changed = []
 	for id in _markers:
 		if not current.has(id) or current[id].hash != _markers[id].hash:

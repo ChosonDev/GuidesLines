@@ -275,7 +275,11 @@ func test_top_bar_api_acquire_customize_signals_and_release():
 	custom_fill.free()
 	api._unload()
 	tool.ui._destroy_overlap_panel()
+	tool.ui.tool = null
+	tool.placement.tool = null
+	tool._fill_handler.tool = null
 	mod.guides_tool = null
 	mod.guides_lines_api = null
 	tool.parent_mod = null
 	api._mod = null
+	yield(get_tree(), "idle_frame")

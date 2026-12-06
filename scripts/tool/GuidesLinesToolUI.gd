@@ -287,6 +287,9 @@ func sync_group_transform() -> void:
 	_set_spinbox_value("GroupRotation", tool.template_rotation_offset)
 	_set_spinbox_value("GroupScale", tool.template_scale * 100.0)
 	set_group_error("")
+	var wave_info = get_control("TemplateWaveInfo")
+	if wave_info:
+		wave_info.hide()
 
 func set_group_error(message: String) -> void:
 	if _group_error:
@@ -729,6 +732,14 @@ func _create_path_top_settings_ui():
 	_controls["PathEndArrowCheckbox"] = end_arrow_check
 	end_arrow_check.connect("toggled", tool, "set_path_end_arrow")
 	row.add_child(end_arrow_check)
+	var close_as_shape = CheckButton.new()
+	close_as_shape.text = "Close as Shape"
+	close_as_shape.hint_tooltip = "Place a Shape when a freeform Path closes. Open Paths remain Paths."
+	close_as_shape.pressed = tool.close_path_as_shape
+	close_as_shape.visible = tool.active_path_subtype == "Freeform"
+	close_as_shape.connect("toggled", tool, "set_close_path_as_shape")
+	_controls["PathCloseAsShape"] = close_as_shape
+	row.add_child(close_as_shape)
 
 	var arrow_settings = HBoxContainer.new()
 	arrow_settings.name = "PathArrowSettings"
@@ -752,6 +763,7 @@ func _create_path_top_settings_ui():
 	row.add_child(_create_spiral_settings_ui("Path", false))
 	wrapper.add_child(row)
 	wrapper.add_child(_create_spiral_error_label("Path"))
+	wrapper.add_child(_create_spiral_error_label("PathShape"))
 	return wrapper
 
 func _create_fill_top_settings_ui():
@@ -826,6 +838,11 @@ func _create_template_top_settings_ui():
 	_group_error.autowrap = true
 	_group_error.visible = false
 	wrapper.add_child(_group_error)
+	var wave_info = Label.new()
+	wave_info.align = Label.ALIGN_CENTER
+	wave_info.hide()
+	_controls["TemplateWaveInfo"] = wave_info
+	wrapper.add_child(wave_info)
 
 	var scroll = ScrollContainer.new()
 	scroll.rect_min_size = Vector2(360, 0)
@@ -988,6 +1005,13 @@ func _create_overlap_panel() -> void:
 	_controls["TopBarSep2"] = sep2
 	type_hbox.add_child(sep2)
 	type_hbox.add_child(_create_overlap_modes_row("OverlapModesRow", Vector2(40, 40)))
+	var distortion_toggle = CheckButton.new()
+	distortion_toggle.text = "Distortion"
+	distortion_toggle.hint_tooltip = "Curve new markers. A curved Line is placed as a finite Path."
+	distortion_toggle.pressed = tool.distortion_enabled
+	distortion_toggle.connect("toggled", tool, "set_distortion_enabled")
+	_controls["DistortionToggle"] = distortion_toggle
+	type_hbox.add_child(distortion_toggle)
 	type_panel.add_child(type_hbox)
 	top_bar.add_child(type_panel)
 
@@ -1015,6 +1039,7 @@ func _create_overlap_panel() -> void:
 
 	settings_panel.add_child(settings_hbox)
 	top_bar.add_child(settings_panel)
+	top_bar.add_child(_create_distortion_panel())
 
 	content.add_child(top_bar)
 
@@ -1024,6 +1049,101 @@ func _create_overlap_panel() -> void:
 	_controls["TopBar"] = top_bar
 	_controls["TypePanel"] = type_panel
 	_controls["SettingsPanel"] = settings_panel
+
+func _create_distortion_panel():
+	var panel = _create_floating_panel_container("GuidesLinesDistortionPanel")
+	_controls["DistortionPanel"] = panel
+	panel.hide()
+	var settings = VBoxContainer.new()
+	var row = HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGN_CENTER
+	row.add_constant_override("separation", 8)
+	for spec in [["Strength (px)", "strength", 0, 2048, 1, 76.0],
+		["Scale (px)", "wavelength", 16, 4096, 1, 76.0],
+		["Smoothness", "smoothness", 0, 1, 0.05, 64.0],
+		["Phase (°)", "phase", 0, 360, 1, 64.0],
+		["Seed", "seed", -2147483647, 2147483647, 1, 126.0]]:
+		var field = _create_compact_spinbox_row(spec[0], "Distortion_" + spec[1], spec[2], spec[3], spec[4],
+			tool.distortion_settings[spec[1]], tool, "set_distortion_value", spec[1] in ["strength", "wavelength"], spec[5], "", [spec[1]])
+		row.add_child(field)
+		if spec[1] == "wavelength":
+			get_control("Distortion_wavelength").hint_tooltip = "World distance between bends."
+		if spec[1] == "phase":
+			get_control("Distortion_phase").hint_tooltip = "Shift the wave along the outline. A nonzero seed adds a reproducible phase offset."
+	var random_toggle = CheckButton.new()
+	random_toggle.text = "Random"
+	random_toggle.hint_tooltip = "Use a fresh seed for each new marker. The preview shows the next result."
+	random_toggle.pressed = tool.distortion_random
+	random_toggle.connect("toggled", tool, "set_distortion_random")
+	_controls["DistortionRandomToggle"] = random_toggle
+	row.add_child(random_toggle)
+	var wave = CheckButton.new()
+	wave.text = "Wave"
+	wave.hint_tooltip = "Use a regular sine wave. Closed outlines fit a whole number of waves."
+	wave.connect("toggled", tool, "set_distortion_value", ["wave"])
+	_controls["Distortion_wave"] = wave
+	row.add_child(wave)
+	settings.add_child(row)
+	settings.add_child(_create_spiral_error_label("Distortion"))
+	var wave_info = Label.new()
+	wave_info.align = Label.ALIGN_CENTER
+	wave_info.hide()
+	_controls["DistortionWaveInfo"] = wave_info
+	settings.add_child(wave_info)
+	panel.add_child(settings)
+	sync_distortion_controls()
+	return panel
+
+func sync_distortion_controls() -> void:
+	_set_control_value("DistortionToggle", tool.distortion_enabled, "pressed")
+	_set_control_value("DistortionRandomToggle", tool.distortion_random, "pressed")
+	for key in tool.distortion_settings:
+		if key != "seed":
+			_set_control_value("Distortion_" + key, tool.distortion_settings[key], "pressed" if key == "wave" else "value")
+	for key in ["phase", "smoothness"]:
+		var spin = get_control("Distortion_" + key)
+		if spin: spin.get_parent().visible = tool.distortion_settings.wave == (key == "phase")
+	_set_control_value("Distortion_seed", tool.get_distortion_seed(), "value")
+	var seed_spin = get_control("Distortion_seed")
+	if seed_spin:
+		seed_spin.editable = not tool.distortion_random
+
+func set_distortion_error(message: String) -> void:
+	var label = get_control("DistortionSpiralError")
+	if label and label.text != message:
+		label.text = message
+		label.visible = not message.empty()
+
+func set_path_shape_error(message: String) -> void:
+	var label = get_control("PathShapeSpiralError")
+	if label and label.text != message:
+		label.text = message
+		label.visible = not message.empty()
+
+func set_distortion_wave_preview(batch: Array) -> void:
+	var fits = []
+	for data in batch:
+		if not data.has("distortion") or not data.distortion.settings.get("wave", false):
+			continue
+		if data.marker_type != tool.MARKER_TYPE_SHAPE and not data.get("path_closed", false):
+			continue
+		var fit = tool.GeometryUtils.distortion_wave_fit(data.distortion)
+		if not fit.empty():
+			var line = "Period %.2f px · %d %s" % [fit.period, fit.cycles, "wave" if fit.cycles == 1 else "waves"]
+			if not line in fits:
+				fits.append(line)
+	var label = get_control("TemplateWaveInfo" if tool.active_marker_type == tool.MARKER_TYPE_TEMPLATE else "DistortionWaveInfo")
+	if label:
+		# ponytail: bound the toolbar height; a tooltip lists all distinct fits for large groups.
+		var message = fits[0] if not fits.empty() else ""
+		if fits.size() > 1:
+			message += " · +%d more" % [fits.size() - 1]
+		if label.text != message:
+			label.text = message
+		var tooltip = PoolStringArray(fits).join("\n") if fits.size() > 1 else ""
+		if label.hint_tooltip != tooltip:
+			label.hint_tooltip = tooltip
+		label.visible = not message.empty()
 
 func is_external_top_bar_active() -> bool:
 	return _external_session != null and tool != null and not tool.is_enabled
@@ -1176,6 +1296,14 @@ func update_overlap_panel_state() -> void:
 	var show_types = not ("marker_types" in hidden_sections)
 	var show_actions = not ("action_modes" in hidden_sections)
 	var show_overlap = not ("overlap" in hidden_sections)
+	var show_distortion = enabled and tool.is_enabled and not ext_active and not disabled and not tool.template_capture_mode and tool.active_marker_type != tool.MARKER_TYPE_FILL
+	var distortion_toggle = get_control("DistortionToggle")
+	if distortion_toggle:
+		distortion_toggle.visible = show_distortion
+		_set_control_value("DistortionToggle", tool.distortion_enabled, "pressed")
+	var distortion_panel = get_control("DistortionPanel")
+	if distortion_panel:
+		distortion_panel.visible = show_distortion and tool.distortion_enabled
 	if is_instance_valid(_type_panel):
 		_type_panel.visible = enabled and (show_types or show_actions or show_overlap)
 
@@ -1237,7 +1365,7 @@ func update_overlap_panel_state() -> void:
 			custom_panel.visible = ext_active and tool.active_marker_type == marker_type
 
 func is_mouse_over_floating_ui() -> bool:
-	for panel in [_type_panel, _settings_panel]:
+	for panel in [_type_panel, _settings_panel, get_control("DistortionPanel")]:
 		if is_instance_valid(panel) and panel.is_visible_in_tree():
 			if Rect2(Vector2.ZERO, panel.rect_size).has_point(panel.get_local_mouse_position()):
 				return true
@@ -1467,6 +1595,8 @@ func sync_type_settings_controls(marker_type):
 		_set_control_value("PathSubtypeSelector", 1 if tool.active_path_subtype == "Spiral" else 0, "selected")
 		var spiral_panel = get_control("PathSpiralPanel")
 		if spiral_panel: spiral_panel.visible = tool.active_path_subtype == "Spiral"
+		var close_as_shape = get_control("PathCloseAsShape")
+		if close_as_shape: close_as_shape.visible = tool.active_path_subtype == "Freeform"
 		_update_path_end_arrow_checkbox()
 		_update_path_arrow_head_length_spinbox()
 		_update_path_arrow_head_angle_spinbox()

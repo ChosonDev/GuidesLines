@@ -9,6 +9,39 @@ var world
 var world_ui
 var signaling
 
+func test_marker_distortion_tiny_template_cannot_replace_saved_map():
+	mod.Global.Editor = {"IsSnapping": false}
+	tool.cached_world = {"WorldRect": Rect2(0, 0, 2000, 2000), "Level": {"TileMap": {"CellSize": Vector2(100, 100)}}}
+	tool.set_marker_type("Shape")
+	tool.active_shape_radius = 0.01
+	tool.set_distortion_enabled(true)
+	tool.set_distortion_value(1.0, "strength")
+	tool.place_marker(Vector2.ZERO)
+	assert_eq(tool.markers.size(), 1)
+	assert_true(tool.capture_marker_object_as_template(tool.markers[0]))
+	tool.set_marker_type("Template")
+	tool.select_template(0)
+	tool.set_distortion_enabled(false)
+	tool.set_group_transform(0.01)
+	tool.place_marker(Vector2(100, 100))
+	assert_eq(tool.markers.size(), 1)
+	assert_eq(tool.next_id, 1)
+	var valid = saved_json()
+	assert_true(persistence.load_map(valid))
+	assert_eq(tool.markers.size(), 1)
+	assert_eq(tool.templates.size(), 1)
+	var corrupt = valid.duplicate(true)
+	var saved_marker = corrupt[persistence.DATA_KEY].markers[0]
+	for segment in saved_marker.shape_primitives:
+		for key in ["a", "b"]:
+			segment[key] = [100 + segment[key][0] * 0.01, 100 + segment[key][1] * 0.01]
+	var before = JSON.print(corrupt)
+	assert_false(persistence.load_map(corrupt))
+	persistence.save_map(corrupt)
+	assert_eq(JSON.print(corrupt), before)
+	assert_true(persistence.load_map(valid))
+	mod.Global.Editor = editor
+
 func test_spiral_map_templates_and_modified_outlines_round_trip_without_regeneration():
 	var api = load(mod_root.plus_file("scripts/api/guides_lines_api.gd")).new(mod, null)
 	tool.cached_world = {"WorldRect": Rect2(-1000, -1000, 2000, 2000), "Level": {"TileMap": {"CellSize": Vector2(100, 100)}}}
@@ -179,8 +212,8 @@ func test_group_templates_round_trip_and_legacy_v1_maps_upgrade_without_loss():
 	legacy[persistence.DATA_KEY].version = 1
 	assert_true(persistence.load_map(legacy))
 	var upgraded = saved_json()
-	assert_eq(upgraded[persistence.DATA_KEY].version, 2.0)
-	legacy[persistence.DATA_KEY].version = 2.0
+	assert_eq(upgraded[persistence.DATA_KEY].version, float(persistence.DATA_VERSION))
+	legacy[persistence.DATA_KEY].version = float(persistence.DATA_VERSION)
 	assert_eq_deep(upgraded, legacy)
 	tool.start_group_capture()
 	tool.template_group_ids = {3: true, 4: true, 5: true}

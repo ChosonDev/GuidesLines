@@ -654,6 +654,47 @@ func test_overlap_icons_share_cached_textures_but_keep_scale_variants():
 	yield(get_tree(), "idle_frame")
 
 
+func test_marker_distortion_wave_readout_tracks_the_template_stamp():
+	make_editor_content()
+	make_panel()
+	tool.is_enabled = true
+	tool.set_marker_type("Shape")
+	tool.set_shape_preset(tool.SHAPE_SQUARE)
+	tool.set_distortion_enabled(true)
+	tool.set_distortion_value(true, "wave")
+	var overlay = probe("scripts/overlays/MarkerOverlay.gd")
+	overlay.tool = tool
+	var rect = tool.cached_world.WorldRect
+	var grid = tool._get_grid_cell_size()
+	overlay._draw_custom_marker_preview(Vector2.ZERO, -1000, 1000, -1000, 1000, Vector2.ONE, rect, grid, 5, 10)
+	assert_eq(tool.ui.get_control("DistortionWaveInfo").text, "Period 282.84 px · 2 waves")
+	tool.place_marker(Vector2.ZERO)
+	var source = tool.markers.back()
+	assert_almost_eq(source.distortion.wave_fit.period, sqrt(2.0) * 200, 0.001)
+	assert_true(tool.capture_marker_object_as_template(source))
+	tool.set_marker_type("Template")
+	tool.select_template(0)
+	tool.set_group_transform(1.5)
+	tool.set_distortion_enabled(false)
+	overlay._draw_template_preview(Vector2.ZERO, -1000, 1000, -1000, 1000, Vector2.ONE, rect, grid, 5, 10, false)
+	var label = tool.ui.get_control("TemplateWaveInfo")
+	assert_true(label.visible)
+	assert_eq(label.text, "Period 424.26 px · 2 waves")
+	tool.templates[0].data.distortion.erase("wave_fit")
+	overlay._draw_template_preview(Vector2.ZERO, -1000, 1000, -1000, 1000, Vector2.ONE, rect, grid, 5, 10, false)
+	assert_eq(label.text, "Period 424.26 px · 2 waves")
+	tool.set_distortion_enabled(true)
+	overlay._draw_template_preview(Vector2.ZERO, -1000, 1000, -1000, 1000, Vector2.ONE, rect, grid, 5, 10, false)
+	assert_eq(label.text, "Period 282.84 px · 3 waves")
+	var copy = tool.duplicate_marker_at(source, Vector2(400, 0))
+	tool.start_group_capture()
+	tool.template_group_ids = {source.id: true, copy.id: true}
+	assert_true(tool.save_group_template())
+	tool.set_group_transform(1.5)
+	tool.set_distortion_enabled(false)
+	overlay._draw_template_preview(Vector2.ZERO, -1000, 1000, -1000, 1000, Vector2.ONE, rect, grid, 5, 10, false)
+	assert_eq(label.text, "Period 424.26 px · 2 waves")
+
 func test_real_panel_signals_edit_tool_parameters_and_restore_all_types():
 	make_editor_content()
 	make_panel()
@@ -693,6 +734,44 @@ func test_real_panel_signals_edit_tool_parameters_and_restore_all_types():
 	assert_true(tool.ui.get_control("PathEndArrowCheckbox").pressed)
 	assert_eq(tool.ui.get_control("PathArrowHeadLengthSpinBox").value, 25.0)
 	assert_eq(tool.ui.get_control("PathArrowHeadAngleSpinBox").value, 20.0)
+	tool.is_enabled = true
+	tool.ui.update_overlap_panel_state()
+	var distortion_toggle = tool.ui.get_control("DistortionToggle")
+	var distortion_panel = tool.ui.get_control("DistortionPanel")
+	assert_false(distortion_panel.visible)
+	distortion_toggle.pressed = true
+	assert_true(tool.distortion_enabled)
+	assert_true(distortion_panel.visible)
+	tool.ui.get_control("Distortion_strength").value = 48.0
+	var seed_input = tool.ui.get_control("Distortion_seed")
+	seed_input.value = 27.0
+	var random_toggle = tool.ui.get_control("DistortionRandomToggle")
+	random_toggle.pressed = true
+	assert_false(seed_input.editable)
+	assert_ne(seed_input.value, 27.0)
+	random_toggle.pressed = false
+	assert_true(seed_input.editable)
+	assert_eq(seed_input.value, 27.0)
+	var wave_toggle = tool.ui.get_control("Distortion_wave")
+	var phase_row = tool.ui.get_control("Distortion_phase").get_parent()
+	assert_false(phase_row.visible)
+	wave_toggle.pressed = true
+	assert_true(tool.distortion_settings.wave)
+	assert_true(phase_row.visible)
+	assert_false(tool.ui.get_control("Distortion_smoothness").get_parent().visible)
+	var close_as_shape = tool.ui.get_control("PathCloseAsShape")
+	close_as_shape.pressed = true
+	assert_true(tool.close_path_as_shape)
+	tool.set_path_subtype(1)
+	assert_false(close_as_shape.visible)
+	tool.set_path_subtype(0)
+	assert_true(close_as_shape.visible)
+	tool.set_marker_type("Fill")
+	assert_false(distortion_toggle.visible)
+	assert_false(distortion_panel.visible)
+	tool.set_marker_type("Shape")
+	assert_true(distortion_panel.visible)
+	assert_eq(tool.distortion_settings.strength, 48.0)
 
 
 func test_map_reference_refresh_releases_replaced_and_freed_overlays():
