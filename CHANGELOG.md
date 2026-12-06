@@ -5,6 +5,21 @@ All notable changes to the Guides Lines mod will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.2] — 2026-12-06
+
+### Added
+
+- Extended `GuidesLinesApi` so other mods can resolve active markers and template stamps with Distortion, draw the resolved preview, and show the fitted Wave period and count.
+- Added API methods to transform resolved snapshots with their distortion settings, manage a freeform Path draft through the shared toolbar, and advance the Random seed after a successful external placement.
+- External toolbar owners can show Distortion controls and hide the Path Arrow controls and preview arrowheads.
+
+### Fixed
+
+- **Close as Shape** reduces distortion strength when the requested effect would make a valid outline cross or degenerate. If no reduced strength succeeds, it uses the base outline.
+- Wheel adjustment through the public API now supports **Path Spiral**.
+- External Path drafts clear on toolbar handoff or release. Resolved previews own their geometry snapshot and reject invalid batches. Geometry transforms validate input before changing the snapshot.
+- Explicit template distortion works across toolbar tabs. Existing template calls use the saved geometry by default.
+
 ## [2.5.1] — 2026-12-06
 
 ### Added

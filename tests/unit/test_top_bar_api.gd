@@ -100,8 +100,10 @@ func test_top_bar_api_acquire_customize_signals_and_release():
 	add_child_autofree(custom_fill)
 
 	assert_true(api.acquire_top_bar("Choson.BuildingPlanner", {
+		"hide_path_arrow": true,
 		"disabled_marker_types": ["Line", "Path"],
 		"disable_action_modes": true,
+		"hidden_sections": ["action_modes"],
 		"disabled_overlap_modes": ["cut"],
 		"disable_template_capture": true,
 		"overlap_enabled_marker_types": ["Shape", "Template"],
@@ -111,12 +113,17 @@ func test_top_bar_api_acquire_customize_signals_and_release():
 	assert_true(tool.ui._top_bar.visible)
 	assert_true(tool.ui.get_control("LineTypeButton").disabled)
 	assert_true(tool.ui.get_control("PathTypeButton").disabled)
+	tool.set_path_end_arrow(true)
+	assert_false(tool.ui.get_control("PathEndArrowCheckbox").visible)
+	assert_false(tool.ui.get_control("PathArrowSettings").visible)
 	assert_false(tool.ui.get_control("ShapeTypeButton").disabled)
 	assert_false(tool.ui.get_control("FillTypeButton").disabled)
 	assert_false(tool.ui.get_control("TemplateTypeButton").disabled)
 	assert_true(tool.ui.get_control("PlaceModeButton").disabled)
 	assert_true(tool.ui.get_control("MoveModeButton").disabled)
 	assert_true(tool.ui.get_control("DeleteModeButton").disabled)
+	assert_false(tool.ui.get_control("ToolActionModesRow").visible)
+	assert_false(tool.ui.get_control("TopBarSep2").visible)
 	assert_true(tool.ui.is_action_modes_locked())
 
 	# Switching to Fill shows custom panel and hides GuidesLines built-in fill row and disables Overlap.
@@ -177,7 +184,11 @@ func test_top_bar_api_acquire_customize_signals_and_release():
 	tool.Enable()
 	assert_false(tool.ui.is_external_top_bar_active())
 	assert_false(tool.ui.get_control("PlaceModeButton").disabled)
+	assert_true(tool.ui.get_control("ToolActionModesRow").visible)
 	assert_false(custom_fill.visible)
+	assert_true(tool.ui.get_control("PathEndArrowCheckbox").visible)
+	assert_true(tool.ui.get_control("PathArrowSettings").visible)
+	assert_true(tool.active_path_end_arrow)
 	tool.Disable()
 
 	# Releasing detaches custom_fill without freeing it and hides the top bar.

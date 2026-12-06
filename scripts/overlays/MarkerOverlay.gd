@@ -544,7 +544,16 @@ func _draw_api_shape_preview(p: Dictionary, cam_zoom: Vector2, cell_size, previe
 		for data in p.markers:
 			var c = data.color
 			_draw_group_geometry(data, Color(c.r, c.g, c.b, 0.55), preview_line_width, map_rect.position.x, map_rect.end.x, map_rect.position.y, map_rect.end.y, cam_zoom, map_rect)
-		_draw_marker_anchor(p.pos, preview_marker_size, _PREVIEW_MARKER_COLOR, _PREVIEW_ARC_COLOR)
+		if p.has("draft"):
+			for point in p.draft:
+				_draw_canvas.draw_circle(point, preview_marker_size / 2.0, _PREVIEW_MARKER_COLOR)
+			if p.markers.empty():
+				_draw_path_points(p.draft, p.draft_closing, false, 0.0, 0.0, cam_zoom, _PATH_PREVIEW_LINE_COLOR, preview_line_width)
+			if p.draft_closing:
+				var color = Color(0, 1, 0, 0.8) if not p.markers.empty() else Color(1, 0.35, 0.2, 0.8)
+				_draw_canvas.draw_arc(p.draft[0], preview_marker_size, 0, TAU, 32, color, preview_line_width)
+		else:
+			_draw_marker_anchor(p.pos, preview_marker_size, _PREVIEW_MARKER_COLOR, _PREVIEW_ARC_COLOR)
 		return
 	var pos    = p.get("pos",    Vector2.ZERO)
 	var radius = p.get("radius", 1.0)
@@ -774,7 +783,7 @@ func _draw_path_preview(world_left, world_right, world_top, world_bottom, cam_zo
 	var cursor = tool.path_preview_point
 	if cursor != null and tool.parent_mod.Global.Editor.IsSnapping:
 		cursor = tool.snap_position_to_grid(cursor)
-	var closed = cursor != null and tool.path_temp_points.size() >= 3 and cursor.distance_to(tool.path_temp_points[0]) < 30.0
+	var closed = cursor != null and tool.path_temp_points.size() >= 3 and cursor.distance_to(tool.path_temp_points[0]) < tool.placement.PATH_CLOSE_DISTANCE
 	var can_close = closed
 	var wave_preview = []
 	if tool.has_active_distortion() or (closed and tool.close_path_as_shape):

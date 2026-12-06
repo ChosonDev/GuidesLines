@@ -1,16 +1,16 @@
 # GuidesLines - Dungeondraft Mod
 
-**Version:** 2.5.1
+**Version:** 2.5.2
 **Compatible with:** Dungeondraft 1.1.1.1 and later  
 **Requires:** _Lib-1.2.0
 
 Advanced guide system with fully customizable markers for precise map alignment and composition.
 
-### What's New in 2.5.1
+### What's New in 2.5.2
 
-- Add [Distortion](#distorting-marker-outlines) to marker outlines with seeded noise or regular waves. Closed waves show their fitted period and wave count in the preview.
-- Enable **Close as Shape** to use a freeform outline with Fill and Shape overlap operations.
-- GuidesLines 2.5.1 reads map data formats 1 and 2 and saves its data in format 3. Maps saved with this version require GuidesLines 2.5.1 or later to load the GuidesLines data.
+- Shared toolbar tools can now use [Distortion](#distorting-marker-outlines), Wave readouts, and freeform Path drafting through `GuidesLinesApi`.
+- **Close as Shape** can reduce distortion strength to keep a valid outline closed.
+- GuidesLines reads map data formats 1 and 2 and saves its data in format 3. Format 3 requires GuidesLines 2.5.1 or later.
 
 ---
 
@@ -181,7 +181,7 @@ Groups are saved with their map; there are no persistent group links after place
 ### Verification
 
 1. Launch Dungeondraft
-2. Check **Mods** menu → **Mod Versions** for Guides Lines 2.5.1
+2. Check **Mods** menu → **Mod Versions** for Guides Lines 2.5.2
 3. Create/open a map
 4. Select **Design** category → **Guide Markers** tool (or press **`9`**)
 5. Top-center floating bar should display marker type icons, `Place | Move | Delete`, `Overlap Mode`, and active tool settings; the left panel shows `Marker Style`, `Map Display`, `Guide Overlays`, and `Cleanup`
@@ -294,6 +294,8 @@ Turn on **Distortion** in the top-center toolbar before placing a Line, Shape, P
 | **Seed** and **Random** | Reuse a seed to reproduce an effect, or use a new seed for each placement. Random previews show the seed prepared for the next placement. **Pick Settings** restores the selected marker's seed. |
 
 Templates retain the fitted curve and scale it with the stamp. With **Distortion** enabled, the current settings apply to the template's base outline and the readout reflects the new fit. Set **Strength** to zero with **Distortion** enabled to stamp the base outline of a distorted template.
+
+When Distortion would make a valid **Close as Shape** outline cross or degenerate, GuidesLines tries a weaker effect and reports the strength used. It places the base outline if the reduced strengths also fail.
 
 ### Spiral Markers
 
@@ -576,6 +578,23 @@ var ids = gl.place_template(position, -1, 15.0, 2.0)
 gl.set_template_preview(position, 15.0, 2.0)
 gl.clear_shape_preview() # Clears the shared Shape/Template preview channel.
 ```
+
+Since 2.5.2, external toolbar owners can opt in with `enable_distortion` and
+hide the Arrow controls and preview arrowheads with `hide_path_arrow`. Use
+`get_active_marker_geometry()` for the current one-click guide,
+`get_template_markers(..., true)` to apply the current Distortion settings
+independently of the active tab, and
+`set_resolved_marker_preview()` to show that same geometry and its fitted Wave
+values. The preview owns a geometry snapshot and rejects invalid batches. After
+a successful placement, call `commit_distortion_placement(owner_id)`
+to advance Random. Use `transform_marker_geometry()` to scale and rotate a saved
+snapshot together with its marker-local distortion.
+
+For a freeform Path, use `edit_external_path()` to add snapped world points or
+finish the draft. It returns the resolved marker on valid closure or open finish.
+`preview_external_path()` shows the draft and returns the closing geometry.
+Call `cancel_external_path()` to clear the draft after placement or cancellation.
+Changing or releasing the toolbar owner clears the pending draft.
 
 Resolved markers contain no IDs. Positions, Path `marker_points` and Shape
 `shape_primitives` use world-space Vector2 values; colors are Color values.
@@ -867,7 +886,13 @@ Markers stored in map file under `guide_markers` key:
 
 ## Version History
 
-### v2.5.1 (Current) — 2026-12-06
+### v2.5.2 (Current) — 2026-12-06
+
+- Extended the public API for external Distortion, Wave previews, Path drafting and snapshot transforms.
+- Added safe distortion fitting for **Close as Shape** and Path Spiral wheel support in the shared toolbar.
+- Isolated drafts and preview geometry across API callers and validated transform inputs before use.
+
+### v2.5.1 — 2026-12-06
 
 - Added seeded Distortion, Wave with fitted period and wave count, and **Close as Shape** for freeform paths.
 - Added map format 3 for distortion settings while retaining support for loading formats 1 and 2.

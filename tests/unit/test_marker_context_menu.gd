@@ -1,5 +1,10 @@
 extends "res://addons/gut/test.gd"
 
+func _upstream_right_click_path() -> String:
+	var mods = mod_root.plus_file("../../ExternalMods").simplify_path()
+	var path = mods.plus_file("UnofficialPatch_1.7.6/scripts/right_click_util.gd")
+	return path if File.new().file_exists(path) else mods.plus_file("UnofficialPatch/scripts/right_click_util.gd")
+
 var mod_root = ProjectSettings.globalize_path("res://").plus_file("..").simplify_path()
 var tool
 var overlay
@@ -417,7 +422,7 @@ func test_optional_mods_select_menu_uses_up_dispatch_move_delete_and_history():
 	assert_eq(items[0].label, "Guide Marker")
 	assert_eq(items[0].submenu.size(), 5)
 	# Exercise the real upstream provider collector, submenu builder and dispatch.
-	var upstream_path = mod_root.plus_file("../../ExternalMods/UnofficialPatch/scripts/right_click_util.gd").simplify_path()
+	var upstream_path = _upstream_right_click_path()
 	var upstream = load(upstream_path).new()
 	upstream._g = tool.parent_mod.Global
 	assert_eq(upstream._external_entries().size(), 1)
@@ -569,7 +574,7 @@ func test_optional_mods_full_up_right_click_opens_without_native_selection():
 	real_overlay.context_menu = menu
 	tool.overlay = real_overlay
 	var marker = add_marker()
-	var upstream_path = mod_root.plus_file("../../ExternalMods/UnofficialPatch/scripts/right_click_util.gd").simplify_path()
+	var upstream_path = _upstream_right_click_path()
 	var upstream = load(upstream_path).new()
 	upstream._g = tool.parent_mod.Global
 	upstream.initialize()

@@ -923,6 +923,8 @@ func get_overlap_mode() -> String:
 ##   "hidden_overlap_modes"         : Array[String] (hides specific overlap buttons)
 ##   "hidden_sections"              : Array[String] ("marker_types", "action_modes", "overlap", "settings")
 ##   "disable_template_capture"     : bool (disables Add Template / Create Group)
+##   "enable_distortion"            : bool (show Distortion controls for the external owner)
+##   "hide_path_arrow"              : bool (hide Arrow controls and omit arrowheads in resolved previews)
 ##   "overlap_enabled_marker_types" : Array[String] (e.g. ["Shape", "Template"])
 ##   "marker_type_tooltips"         : Dictionary { marker_type: String } (restored on release)
 ##   "custom_settings_panels"       : Dictionary { marker_type: Control }
@@ -1009,7 +1011,7 @@ func is_marker_context_menu_open() -> bool:
 	var popup = _tool().overlay.context_menu.popup
 	return is_instance_valid(popup) and popup.visible
 
-## Adjusts the active Line, Shape, or Template placement parameter as if scrolling
+## Adjusts the active Line, Shape, spiral Path, or Template placement parameter as if scrolling
 ## the mouse wheel in GuidesLines (direction: +1 / -1; alt_held: true for Radius/Side
 ## or Template Scale, false for Angle / Template Rotation). Updates top-bar UI.
 func adjust_placement_with_wheel(direction: int, alt_held: bool) -> bool:
@@ -1019,7 +1021,7 @@ func adjust_placement_with_wheel(direction: int, alt_held: bool) -> bool:
 	if tool.active_marker_type == tool.MARKER_TYPE_LINE:
 		tool.adjust_angle_with_wheel(direction)
 		return true
-	if tool.active_marker_type == tool.MARKER_TYPE_SHAPE:
+	if tool.active_marker_type == tool.MARKER_TYPE_SHAPE or tool.is_spiral_active():
 		if alt_held:
 			tool.adjust_shape_radius_with_wheel(direction)
 		else:
@@ -1261,7 +1263,9 @@ func set_template_transform(rotation: float, scale: float = 1.0) -> bool:
 ## Returns world-space marker snapshots without IDs, or [] on failure; no snapping,
 ## state changes, placement or history. Shapes expose polygon; Paths/Lines expose
 ## outline_points and closed. Line outlines are clipped to the current map.
-func get_template_markers(coords: Vector2, template_id: int = -1, rotation_offset: float = 0.0, scale_factor: float = 1.0) -> Array:
+## Opt in to the current Distortion settings with use_distortion. The active tab
+## does not affect the effect. The default preserves the saved contour.
+func get_template_markers(coords: Vector2, template_id: int = -1, rotation_offset: float = 0.0, scale_factor: float = 1.0, use_distortion: bool = false) -> Array:
 	if not _has_tool() or not Persistence._number(rotation_offset) or not Persistence._number(scale_factor): return []
 	var tool = _tool()
 	if not tool.GuideMarkerClass: return []
@@ -1274,28 +1278,179 @@ func get_template_markers(coords: Vector2, template_id: int = -1, rotation_offse
 		scale = scale_factor
 		for i in range(tool.templates.size()):
 			if tool.templates[i].id == template_id: index = i
-	var batch = tool.build_template_markers(coords, index, rotation, scale)
+	var batch = tool.build_template_markers(coords, index, rotation, scale, use_distortion)
 	var context = _get_map_context(tool)
 	if context[0] == null or context[1] == null: return []
 	for data in batch:
-		data.erase("id")
-		match data.marker_type:
-			"Shape":
-				data["polygon"] = tool._get_shape_descriptor_from_marker_data(data).get("points", [])
-			"Path":
-				data["outline_points"] = data.marker_points.duplicate()
-				data["closed"] = data.get("path_closed", false)
-			"Line":
-				var marker = tool.GuideMarkerClass.new(data.position, data.get("angle", 0.0), data.get("mirror", false))
-				var segments = marker.get_draw_data(context[0], context[1]).get("segments", [])
-				var points = []
-				for segment in segments:
-					if segment[0] == segment[1]: continue
-					if points.empty(): points = [segment[0], segment[1]]
-					elif segment[0] == points[0]: points.push_front(segment[1])
-				data["outline_points"] = points
-				data["closed"] = false
+		_describe_marker(tool, data, context)
 	return batch
+
+func _describe_marker(t, data: Dictionary, context: Array) -> Dictionary:
+	data.erase("id")
+	match data.marker_type:
+		"Shape":
+			data["polygon"] = t._get_shape_descriptor_from_marker_data(data).get("points", [])
+			if not data.has("shape_primitives"):
+				data["shape_primitives"] = t.GeometryUtils.points_to_segs(data.polygon)
+		"Path":
+			data["outline_points"] = data.marker_points.duplicate()
+			data["closed"] = data.get("path_closed", false)
+		"Line":
+			var marker = t.GuideMarkerClass.new(data.position, data.get("angle", 0.0), data.get("mirror", false))
+			var segments = marker.get_draw_data(context[0], context[1]).get("segments", [])
+			var points = []
+			for segment in segments:
+				if segment[0] == segment[1]: continue
+				if points.empty(): points = [segment[0], segment[1]]
+				elif segment[0] == points[0]: points.push_front(segment[1])
+			data["outline_points"] = points
+			data["closed"] = false
+	return data
+
+## Resolve the selected one-click guide with the current distortion seed. No map edit.
+func get_active_marker_geometry(coords: Vector2, rotation_offset: float = 0.0, scale_factor: float = 1.0) -> Dictionary:
+	if not _has_tool() or not _valid_geometry_transform(coords, rotation_offset, scale_factor): return {}
+	var tool = _tool()
+	if not tool.GuideMarkerClass: return {}
+	var context = _get_map_context(tool)
+	if context[0] == null or context[1] == null: return {}
+	var kind = tool.active_marker_type
+	if not kind in ["Shape", "Line", "Path"] or (kind == "Path" and not tool.is_spiral_active()): return {}
+	var data = tool.build_active_marker_data(Vector2.ZERO)
+	if data.empty(): return {}
+	if not _transform_marker_geometry(data, coords, rotation_offset, scale_factor): return {}
+	if not tool.apply_active_distortion(data) or _validated_marker_geometry(data).empty(): return {}
+	return _describe_marker(tool, data, context)
+
+## Resolve draft points in world space. Close as Shape applies only to a closed draft.
+func get_path_marker_geometry(points: Array, closed: bool) -> Dictionary:
+	if not _has_tool() or points.size() < (3 if closed else 2): return {}
+	var tool = _tool()
+	if tool.active_marker_type != "Path" or tool.is_spiral_active(): return {}
+	for point in points:
+		if not point is Vector2 or not Persistence._number(point.x) or not Persistence._number(point.y): return {}
+	var valid = not (closed and tool.close_path_as_shape) or tool.GeometryUtils.valid_marker_ring(points)
+	if tool.ui:
+		tool.ui.set_path_shape_error("" if valid else "A Shape needs a simple closed outline with 3–1024 points.")
+	if not valid: return {}
+	var data = tool.placement.build_path_marker_data(points, closed)
+	if not tool.apply_active_distortion(data) or _validated_marker_geometry(data).empty(): return {}
+	return _describe_marker(tool, data, _get_map_context(tool))
+
+## Transform a resolved snapshot about world zero, including its marker-local distortion.
+func transform_marker_geometry(source: Dictionary, coords: Vector2, rotation: float, scale: float) -> Dictionary:
+	if not _has_tool() or not _tool().GuideMarkerClass or not _valid_geometry_transform(coords, rotation, scale): return {}
+	var context = _get_map_context(_tool())
+	if context[0] == null or context[1] == null: return {}
+	var data = _validated_marker_geometry(source)
+	if data.empty(): return {}
+	if not _transform_marker_geometry(data, coords, rotation, scale): return {}
+	if _validated_marker_geometry(data).empty(): return {}
+	return _describe_marker(_tool(), data, context)
+
+func _valid_geometry_transform(coords: Vector2, rotation: float, scale: float) -> bool:
+	return Persistence._number(coords.x) and Persistence._number(coords.y) and Persistence._number(rotation) and Persistence._number(scale) and scale > 0
+
+func _transform_marker_geometry(data: Dictionary, coords: Vector2, rotation: float, scale: float) -> bool:
+	for key in ["angle", "shape_angle", "shape_radius", "arrow_head_length"]:
+		if data.has(key) and not Persistence._number(data[key]): return false
+	var radians = deg2rad(fposmod(rotation, 360.0))
+	data.position = coords + data.position.rotated(radians) * scale
+	for key in ["angle", "shape_angle"]:
+		if data.has(key): data[key] = fposmod(data[key] + rotation, 360.0)
+	for key in ["shape_radius", "arrow_head_length"]:
+		if data.has(key): data[key] *= scale
+	if data.has("marker_points"):
+		for i in range(data.marker_points.size()):
+			data.marker_points[i] = coords + data.marker_points[i].rotated(radians) * scale
+	for segment in data.get("shape_primitives", []):
+		segment.a = coords + segment.a.rotated(radians) * scale
+		segment.b = coords + segment.b.rotated(radians) * scale
+	if data.get("marker_subtype") == "Spiral":
+		for key in ["outer_radius", "inner_radius", "width"]:
+			data.spiral_settings[key] *= scale
+		data.spiral_settings.angle = fposmod(data.spiral_settings.angle + rotation, 360.0)
+	if data.has("distortion"):
+		for key in ["strength", "wavelength"]:
+			data.distortion.settings[key] *= scale
+		if data.distortion.has("wave_fit"):
+			data.distortion.wave_fit.period *= scale
+		for i in range(data.distortion.base.size()):
+			var point = data.distortion.base[i]
+			var transformed = Vector2(point[0], point[1]).rotated(radians) * scale
+			data.distortion.base[i] = [transformed.x, transformed.y]
+	return true
+
+## Advance the shared Random preview after the owner commits a placement.
+func commit_distortion_placement(owner_id: String) -> void:
+	if _owns_external_top_bar(owner_id):
+		_tool().advance_distortion_seed(true)
+
+func _owns_external_top_bar(owner_id: String) -> bool:
+	return _has_tool() and owner_id != "" and get_top_bar_owner() == owner_id and _tool().ui.is_external_top_bar_active()
+
+## Add an already snapped point or resolve the draft for the owner to build.
+## The draft survives invalid geometry and failed builds until the owner cancels it.
+## Changing or releasing the owner, or activating GuidesLines, clears the draft.
+func edit_external_path(owner_id: String, coords: Vector2, finish_open: bool = false) -> Dictionary:
+	if not _owns_external_top_bar(owner_id) or not _valid_geometry_transform(coords, 0, 1): return {}
+	var tool = _tool()
+	if tool.active_marker_type != "Path" or tool.is_spiral_active(): return {}
+	if finish_open and not tool.path_placement_active: return {}
+	var points = tool.path_temp_points
+	var closed = points.size() >= 3 and coords.distance_to(points[0]) < tool.placement.PATH_CLOSE_DISTANCE
+	if closed or finish_open:
+		return {"marker": get_path_marker_geometry(points, closed and not finish_open)}
+	if points.empty() or points.back() != coords:
+		points.append(coords)
+	tool.path_placement_active = true
+	tool.update_ui()
+	return {"marker": {}}
+
+func cancel_external_path(owner_id: String) -> bool:
+	if not _owns_external_top_bar(owner_id) or not _tool().path_placement_active: return false
+	_tool().placement.cancel_path_placement()
+	return true
+
+## Show the pending draft and return the resolved geometry only at the close target.
+func preview_external_path(owner_id: String, coords: Vector2) -> Array:
+	if not _owns_external_top_bar(owner_id) or not _valid_geometry_transform(coords, 0, 1): return []
+	var tool = _tool()
+	if tool.active_marker_type != "Path" or not tool.path_placement_active: return []
+	var points = tool.path_temp_points.duplicate()
+	var closed = points.size() >= 3 and coords.distance_to(points[0]) < tool.placement.PATH_CLOSE_DISTANCE
+	if not closed and points.back() != coords: points.append(coords)
+	var data = get_path_marker_geometry(points, closed)
+	var batch = [] if data.empty() else [data]
+	if not set_resolved_marker_preview(coords, batch): return []
+	tool._api_preview["draft"] = points
+	tool._api_preview["draft_closing"] = closed
+	return batch if closed else []
+
+## Queue an independent snapshot of resolved geometry and show its fitted Wave
+## values. Returns false for invalid input, leaving the previous preview intact.
+func set_resolved_marker_preview(coords: Vector2, batch: Array, draw_geometry: bool = true) -> bool:
+	if not _has_tool() or not _valid_geometry_transform(coords, 0.0, 1.0): return false
+	var snapshots = []
+	for item in batch:
+		if not item is Dictionary: return false
+		# The renderer needs safe coordinates and fields, rather than a fresh topology check.
+		var snapshot = _validated_marker_geometry(item, false)
+		if snapshot.empty(): return false
+		snapshots.append(snapshot)
+	var tool = _tool()
+	if tool.ui: tool.ui.set_distortion_wave_preview(snapshots)
+	tool._api_preview.clear()
+	if draw_geometry:
+		if tool.ui and tool.ui.is_path_arrow_hidden():
+			for snapshot in snapshots:
+				if snapshot.has("path_end_arrow"):
+					snapshot.path_end_arrow = false
+		tool._api_preview["pos"] = coords
+		tool._api_preview["markers"] = snapshots
+		tool._api_preview_frame = Engine.get_idle_frames()
+	if tool.overlay: tool.overlay.update()
+	return true
 
 ## Place an exact resolved marker. Shape mode is Normal/Merge/Conform/Wrap/Difference;
 ## boolean result dictionaries match the corresponding place_shape_* methods.
@@ -1354,10 +1509,18 @@ func get_placement_state() -> Dictionary:
 	state["template_rotation_offset"] = tool.template_rotation_offset
 	state["template_scale"] = tool.template_scale
 	state["template_capture_mode"] = tool.template_capture_mode
+	state["active_path_subtype"] = tool.active_path_subtype
+	state["path_placement_active"] = tool.path_placement_active
+	state["placement_parameters"] = [tool.active_angle, tool.active_mirror, tool.active_path_subtype, tool.active_path_spiral.values(), tool.active_path_end_arrow, tool.active_arrow_head_length, tool.active_arrow_head_angle]
+	state["distortion_active"] = tool.has_active_distortion()
+	state["distortion_enabled"] = tool.distortion_enabled
+	if tool.distortion_enabled:
+		state["distortion_settings"] = tool.distortion_settings.duplicate()
+		state.distortion_settings.seed = tool.get_distortion_seed()
 	return state
 
-func _validated_marker_geometry(source: Dictionary) -> Dictionary:
-	var saved = source.duplicate(true)
+func _validated_marker_geometry(source: Dictionary, validate_ring: bool = true) -> Dictionary:
+	var saved = source.duplicate()
 	if not saved.get("position") is Vector2 or not saved.get("color") is Color: return {}
 	for channel in [saved.color.r, saved.color.g, saved.color.b, saved.color.a]:
 		if not Persistence._number(channel): return {}
@@ -1366,18 +1529,18 @@ func _validated_marker_geometry(source: Dictionary) -> Dictionary:
 	saved["id"] = 0
 	if saved.has("marker_points"):
 		if not saved.marker_points is Array: return {}
-		for i in range(saved.marker_points.size()):
-			var point = saved.marker_points[i]
+		saved.marker_points = []
+		for point in source.marker_points:
 			if not point is Vector2: return {}
-			saved.marker_points[i] = [point.x, point.y]
+			saved.marker_points.append([point.x, point.y])
 	if saved.has("shape_primitives"):
 		if not saved.shape_primitives is Array: return {}
-		for seg in saved.shape_primitives:
+		saved.shape_primitives = []
+		for seg in source.shape_primitives:
 			if not seg is Dictionary or not seg.get("a") is Vector2 or not seg.get("b") is Vector2: return {}
 			if seg.get("type", "seg") != "seg": return {}
-			seg.a = [seg.a.x, seg.a.y]
-			seg.b = [seg.b.x, seg.b.y]
-	if not Persistence._marker(saved): return {}
+			saved.shape_primitives.append({"a": [seg.a.x, seg.a.y], "b": [seg.b.x, seg.b.y]})
+	if not Persistence._marker(saved, validate_ring): return {}
 	var data = source.duplicate(true)
 	if data.marker_type == "Shape":
 		data["shape_radius"] = data.get("shape_radius", 1.0)

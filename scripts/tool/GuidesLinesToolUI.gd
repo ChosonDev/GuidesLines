@@ -1085,6 +1085,7 @@ func _create_distortion_panel():
 	row.add_child(wave)
 	settings.add_child(row)
 	settings.add_child(_create_spiral_error_label("Distortion"))
+	_controls["DistortionSettingsRow"] = row
 	var wave_info = Label.new()
 	wave_info.align = Label.ALIGN_CENTER
 	wave_info.hide()
@@ -1108,11 +1109,12 @@ func sync_distortion_controls() -> void:
 	if seed_spin:
 		seed_spin.editable = not tool.distortion_random
 
-func set_distortion_error(message: String) -> void:
+func set_distortion_error(message: String, notice: bool = false) -> void:
 	var label = get_control("DistortionSpiralError")
 	if label and label.text != message:
 		label.text = message
 		label.visible = not message.empty()
+		label.add_color_override("font_color", Color.white if notice else Color(1, 0.45, 0.3))
 
 func set_path_shape_error(message: String) -> void:
 	var label = get_control("PathShapeSpiralError")
@@ -1143,10 +1145,17 @@ func set_distortion_wave_preview(batch: Array) -> void:
 		var tooltip = PoolStringArray(fits).join("\n") if fits.size() > 1 else ""
 		if label.hint_tooltip != tooltip:
 			label.hint_tooltip = tooltip
-		label.visible = not message.empty()
+		var show_info = not message.empty()
+		if label.visible != show_info:
+			label.visible = show_info
+			if is_external_top_bar_active():
+				update_overlap_panel_state()
 
 func is_external_top_bar_active() -> bool:
 	return _external_session != null and tool != null and not tool.is_enabled
+
+func is_path_arrow_hidden() -> bool:
+	return is_external_top_bar_active() and bool(_external_session.config.get("hide_path_arrow", false))
 
 func get_top_bar_owner() -> String:
 	return _external_session.owner_id if _external_session != null else ""
@@ -1172,8 +1181,11 @@ func acquire_top_bar(owner_id: String, config: Dictionary = {}) -> bool:
 	if owner_id.strip_edges().empty():
 		return false
 	var prev_owner = get_top_bar_owner()
-	if _external_session != null and prev_owner != owner_id:
-		_detach_custom_settings_panels()
+	if prev_owner != owner_id:
+		if not tool.is_enabled and tool.path_placement_active:
+			tool.placement.cancel_path_placement()
+		if _external_session != null:
+			_detach_custom_settings_panels()
 	_external_session = {"owner_id": owner_id, "config": config.duplicate()}
 	if not is_instance_valid(_top_bar) and _get_editor_content() != null:
 		_create_overlap_panel()
@@ -1197,6 +1209,8 @@ func release_top_bar(owner_id: String = "") -> bool:
 		return false
 	if owner_id != "" and _external_session.owner_id != owner_id:
 		return false
+	if is_external_top_bar_active() and tool.path_placement_active:
+		tool.placement.cancel_path_placement()
 	_detach_custom_settings_panels()
 	_external_session = null
 	update_ui_checkboxes_state()
@@ -1296,14 +1310,18 @@ func update_overlap_panel_state() -> void:
 	var show_types = not ("marker_types" in hidden_sections)
 	var show_actions = not ("action_modes" in hidden_sections)
 	var show_overlap = not ("overlap" in hidden_sections)
-	var show_distortion = enabled and tool.is_enabled and not ext_active and not disabled and not tool.template_capture_mode and tool.active_marker_type != tool.MARKER_TYPE_FILL
+	var distortion_allowed = bool(cfg.get("enable_distortion", false)) if ext_active else tool.is_enabled
+	var show_distortion = enabled and distortion_allowed and _should_show_settings_panel() and not disabled and not tool.template_capture_mode and tool.active_marker_type != tool.MARKER_TYPE_FILL
 	var distortion_toggle = get_control("DistortionToggle")
 	if distortion_toggle:
 		distortion_toggle.visible = show_distortion
 		_set_control_value("DistortionToggle", tool.distortion_enabled, "pressed")
 	var distortion_panel = get_control("DistortionPanel")
 	if distortion_panel:
-		distortion_panel.visible = show_distortion and tool.distortion_enabled
+		var wave_info = get_control("DistortionWaveInfo")
+		var show_saved_wave = ext_active and tool.active_marker_type != tool.MARKER_TYPE_TEMPLATE and wave_info and wave_info.visible
+		distortion_panel.visible = show_distortion and (tool.distortion_enabled or show_saved_wave)
+		get_control("DistortionSettingsRow").visible = tool.distortion_enabled
 	if is_instance_valid(_type_panel):
 		_type_panel.visible = enabled and (show_types or show_actions or show_overlap)
 
@@ -1330,6 +1348,8 @@ func update_overlap_panel_state() -> void:
 				btn.disabled = disable_actions or (amode in disabled_actions)
 
 	var overlap_disabled = disabled or not _should_show_overlap_panel()
+	if ext_active and tool.active_marker_type == tool.MARKER_TYPE_PATH:
+		overlap_disabled = overlap_disabled or not tool.close_path_as_shape or tool.active_path_subtype != "Freeform"
 	var row = get_control("OverlapModesRow")
 	if row:
 		row.visible = show_overlap
@@ -1355,6 +1375,7 @@ func update_overlap_panel_state() -> void:
 		_shape_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_SHAPE and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_SHAPE))
 	if is_instance_valid(_path_top_settings):
 		_path_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_PATH and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_PATH))
+		_update_path_end_arrow_checkbox()
 	if is_instance_valid(_fill_top_settings):
 		_fill_top_settings.visible = tool.active_marker_type == tool.MARKER_TYPE_FILL and not (ext_active and _mounted_custom_panels.has(tool.MARKER_TYPE_FILL))
 	if is_instance_valid(_template_top_settings):
@@ -1482,11 +1503,13 @@ func _update_path_end_arrow_checkbox():
 	if not path_settings_container:
 		return
 	var checkbox = get_control("PathEndArrowCheckbox")
+	var show_arrow = not is_path_arrow_hidden()
 	if checkbox:
-		checkbox.pressed = tool.active_path_end_arrow
+		checkbox.visible = show_arrow
+		_set_control_value("PathEndArrowCheckbox", tool.active_path_end_arrow, "pressed")
 	var arrow_settings = get_control("PathArrowSettings")
 	if arrow_settings:
-		arrow_settings.visible = tool.active_path_end_arrow
+		arrow_settings.visible = show_arrow and tool.active_path_end_arrow
 
 func _update_path_arrow_head_length_spinbox():
 	_set_spinbox_value("PathArrowHeadLengthSpinBox", tool.active_arrow_head_length)

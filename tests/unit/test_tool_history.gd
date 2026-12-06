@@ -203,6 +203,35 @@ func test_marker_distortion_wave_and_close_path_as_shape():
 	assert_eq(tool.markers.size(), before)
 	assert_true(tool.path_placement_active)
 
+func test_close_as_shape_fits_distortion_that_would_cross_a_valid_ring():
+	var ring = [Vector2.ZERO, Vector2(400, 0), Vector2(400, 400), Vector2(220, 400),
+		Vector2(220, 55), Vector2(200, 55), Vector2(200, 400), Vector2(0, 400)]
+	tool.set_marker_type("Path")
+	tool.set_close_path_as_shape(true)
+	tool.set_distortion_enabled(true)
+	tool.set_distortion_value(46.0, "strength")
+	tool.set_distortion_value(1144126550, "seed")
+	assert_true(tool.GeometryUtils.valid_marker_ring(ring))
+	assert_ne(tool.GeometryUtils.distort_marker(ring, true, tool.distortion_settings).error, "")
+	var preview = api.get_path_marker_geometry(ring, true)
+	assert_false(preview.empty())
+	if preview.empty(): return
+	assert_between(preview.distortion.settings.strength, 0.001, 45.999)
+	assert_eq(preview.distortion.settings.seed, 1144126550)
+	assert_eq(tool.distortion_settings.strength, 46.0)
+	for point in ring + [Vector2(8, 7)]:
+		tool.place_marker(point)
+	assert_eq(tool.markers.size(), 1)
+	assert_false(tool.path_placement_active)
+	var marker = tool.markers.back()
+	assert_eq_deep(marker.get_polygon(), preview.polygon)
+	assert_eq(marker.get_primitives().back().b, marker.get_primitives().front().a)
+	assert_true(tool.GuidesLinesPersistence._marker(marker.Save()))
+	last_record.undo()
+	assert_true(tool.markers.empty())
+	last_record.redo()
+	assert_eq_deep(tool.markers.back().get_polygon(), preview.polygon)
+
 func _count_fill_queries():
 	var script = GDScript.new()
 	script.source_code = 'extends "' + mod_root.plus_file("scripts/tool/GuidesLinesFill.gd") + '"\nvar computations = 0\nfunc _init(owner).(owner):\n\tpass\nfunc _compute_fill_polygon(position: Vector2, hits: Array, quiet: bool = false) -> Array:\n\tcomputations += 1\n\treturn ._compute_fill_polygon(position, hits, quiet)\n'
@@ -883,6 +912,90 @@ func test_boolean_anchor_merge_does_not_skip_different_shapes_with_equal_anchor_
 	assert_false(result.empty())
 	assert_eq(marker.position, Vector2(50, 40))
 	assert_true(marker.get_geometry_bounds(null, tool._get_grid_cell_size()).size.x > 199.0)
+
+func test_external_api_path_draft_clears_when_ownership_ends():
+	api.set_marker_type("Path")
+	assert_true(api.acquire_top_bar("ThirdParty.A"))
+	assert_eq_deep(api.edit_external_path("ThirdParty.A", Vector2(10, 20)), {"marker": {}})
+	api.preview_external_path("ThirdParty.A", Vector2(100, 120))
+	assert_true(tool._api_preview.has("draft"))
+	assert_true(api.acquire_top_bar("ThirdParty.A"))
+	assert_true(api.get_placement_state().path_placement_active)
+	assert_false(api.cancel_external_path("ThirdParty.B"))
+	assert_true(api.acquire_top_bar("ThirdParty.B"))
+	assert_false(api.get_placement_state().path_placement_active)
+	assert_true(tool._api_preview.empty())
+	assert_true(api.edit_external_path("ThirdParty.B", Vector2.ZERO, true).empty())
+	assert_true(api.edit_external_path("ThirdParty.A", Vector2.ZERO).empty())
+	api.edit_external_path("ThirdParty.B", Vector2.ZERO)
+	assert_true(api.release_top_bar("ThirdParty.B"))
+	assert_false(api.get_placement_state().path_placement_active)
+	assert_true(api.acquire_top_bar("ThirdParty.A"))
+	api.edit_external_path("ThirdParty.A", Vector2(100, 100))
+	tool.Enable()
+	assert_false(api.get_placement_state().path_placement_active)
+	tool.place_marker(Vector2(200, 200))
+	assert_true(api.release_top_bar("ThirdParty.A"))
+	assert_true(api.get_placement_state().path_placement_active)
+	assert_true(api.acquire_top_bar("ThirdParty.B"))
+	tool.Disable()
+	assert_false(api.get_placement_state().path_placement_active)
+	assert_true(api.edit_external_path("ThirdParty.B", Vector2.ZERO, true).empty())
+
+func test_external_api_transform_rejects_malformed_fields_before_returning_geometry():
+	var source = shape_data(0, Vector2(10, 30))
+	source.erase("id")
+	var transformed = api.transform_marker_geometry(source, Vector2.ZERO, 90, 2)
+	assert_almost_eq(transformed.position, Vector2(-60, 20), Vector2(0.001, 0.001))
+	assert_eq(transformed.shape_radius, source.shape_radius * 2)
+	assert_eq(transformed.shape_angle, 135.0)
+	for field in ["angle", "shape_angle", "shape_radius", "arrow_head_length"]:
+		var invalid = source.duplicate(true)
+		invalid[field] = "bad"
+		assert_true(api.transform_marker_geometry(invalid, Vector2.ZERO, 90, 2).empty())
+	assert_eq(source.position, Vector2(10, 30))
+	assert_eq(source.shape_angle, 45.0)
+
+func test_external_api_preview_owns_its_snapshot_and_rejects_invalid_batches():
+	var source = shape_data(0)
+	source["shape_primitives"] = tool.GeometryUtils.points_to_segs([Vector2.ZERO, Vector2(200, 0), Vector2(0, 200)])
+	var batch = [source]
+	assert_true(api.set_resolved_marker_preview(Vector2.ZERO, batch))
+	var expected = tool._api_preview.duplicate(true)
+	source.shape_primitives[0].a = Vector2(12, 34)
+	batch.clear()
+	assert_eq_deep(tool._api_preview, expected)
+	assert_false(api.set_resolved_marker_preview(Vector2.ZERO, [null]))
+	assert_false(api.set_resolved_marker_preview(Vector2(INF, 0), []))
+	source.shape_primitives[0].a = "bad"
+	assert_false(api.set_resolved_marker_preview(Vector2.ZERO, [source]))
+	assert_eq_deep(tool._api_preview, expected)
+
+func test_external_api_template_distortion_opt_in_is_independent_of_the_active_tab():
+	var id = api.place_shape_marker_plain(Vector2.ZERO, 2.0, 0.0, 4)
+	assert_true(tool.capture_marker_object_as_template(tool.markers_lookup[id]))
+	var template_id = api.get_templates()[0].id
+	tool.set_distortion_enabled(true)
+	api.set_marker_type("Fill")
+	var source = api.get_template_markers(Vector2.ZERO, template_id)
+	var distorted = api.get_template_markers(Vector2.ZERO, template_id, 0.0, 1.0, true)
+	assert_eq(distorted.size(), 1)
+	assert_true(distorted[0].has("distortion"))
+	assert_gt(distorted[0].polygon.size(), source[0].polygon.size())
+	assert_true(tool.capture_marker_object_as_template(tool.markers_lookup[api.apply_marker_geometry(distorted[0]).marker_id]))
+	var distorted_id = api.get_templates().back().id
+	for kind in ["Template", "Path"]:
+		api.set_marker_type(kind)
+		assert_eq_deep(api.get_template_markers(Vector2.ZERO, template_id, 0.0, 1.0, true), distorted)
+	api.set_marker_type("Fill")
+	tool.set_distortion_value(0.0, "strength")
+	assert_true(api.get_template_markers(Vector2.ZERO, distorted_id)[0].has("distortion"))
+	var restored = api.get_template_markers(Vector2.ZERO, distorted_id, 0.0, 1.0, true)
+	assert_false(restored[0].has("distortion"))
+	assert_eq(restored[0].polygon.size(), source[0].polygon.size())
+	for i in range(source[0].polygon.size()):
+		assert_almost_eq(restored[0].polygon[i], source[0].polygon[i], Vector2(0.001, 0.001))
+	assert_eq(api.get_marker_type(), "Fill")
 
 func test_template_api_resolves_selected_and_explicit_ids_without_mutating_source_and_stamps_one_action():
 	var line = api.place_line_marker(Vector2.ZERO, 30, true)

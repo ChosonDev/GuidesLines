@@ -33,7 +33,7 @@ static func distortion_settings_error(settings) -> String:
 	return ""
 
 # Input and output are in marker-local world pixels. Closed paths omit the duplicate last point.
-static func distort_marker(base: Array, closed: bool, settings: Dictionary) -> Dictionary:
+static func distort_marker(base: Array, closed: bool, settings: Dictionary, fit_strength: bool = false) -> Dictionary:
 	var error = distortion_settings_error(settings)
 	if error != "":
 		return {"points": [], "error": error}
@@ -120,6 +120,17 @@ static func distort_marker(base: Array, closed: bool, settings: Dictionary) -> D
 		output[0] = base.front()
 		output[output.size() - 1] = base.back()
 	if closed and not valid_marker_ring(output):
+		if fit_strength and valid_marker_ring(base):
+			var fitted = settings.duplicate()
+			# ponytail: try four smaller amplitudes, then keep the valid base ring.
+			# Use per-edge fitting if narrow features need more of the original effect.
+			for _attempt in range(4):
+				fitted.strength *= 0.5
+				var candidate = distort_marker(base, true, fitted)
+				if candidate.error.empty():
+					candidate["fitted_strength"] = fitted.strength
+					return candidate
+			return {"points": base, "error": "", "fitted_strength": 0.0}
 		return {"points": [], "error": "Distortion creates intersecting or degenerate edges. Reduce strength."}
 	return {"points": output, "error": "", "wave_fit": wave_fit}
 

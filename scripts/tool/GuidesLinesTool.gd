@@ -174,6 +174,8 @@ func _init(mod):
 
 # Enable tool when selected in Dungeondraft
 func Enable():
+	if ui and ui.is_external_top_bar_active() and path_placement_active:
+		placement.cancel_path_placement()
 	is_enabled = true
 	if ui:
 		ui.update_ui_checkboxes_state()
@@ -182,6 +184,8 @@ func Enable():
 
 # Disable tool when deselected
 func Disable():
+	if is_enabled and ui and ui.get_top_bar_owner() != "" and path_placement_active:
+		placement.cancel_path_placement()
 	is_enabled = false
 	if overlay and overlay.context_menu:
 		overlay.context_menu.cancel()
@@ -502,9 +506,9 @@ func build_template_markers(pos: Vector2, index: int, rotation_offset: float, sc
 				seg["type"] = "seg"
 				seg.a = Vector2(seg.a[0], seg.a[1])
 				seg.b = Vector2(seg.b[0], seg.b[1])
-		if use_distortion and not apply_active_distortion(data, null, result.size()):
+		if use_distortion and not apply_active_distortion(data, null, result.size(), true):
 			return []
-		if data.has("distortion") and not (use_distortion and has_active_distortion()):
+		if data.has("distortion") and not (use_distortion and has_active_distortion(true)):
 			var closed = data.marker_type == MARKER_TYPE_SHAPE or data.get("path_closed", false)
 			var points = GeometryUtils.ordered_ring_points(data.shape_primitives) if data.marker_type == MARKER_TYPE_SHAPE else data.marker_points
 			if not GeometryUtils.valid_distorted_outline(points, closed):
@@ -1623,8 +1627,8 @@ func _any_vertex_in_shape(points: Array, desc: Dictionary) -> bool:
 func is_spiral_active() -> bool:
 	return (active_marker_type == MARKER_TYPE_SHAPE and active_shape_preset == SHAPE_SPIRAL) or (active_marker_type == MARKER_TYPE_PATH and active_path_subtype == "Spiral")
 
-func has_active_distortion() -> bool:
-	return distortion_enabled and distortion_settings.strength != 0 and active_marker_type != MARKER_TYPE_FILL
+func has_active_distortion(for_template: bool = false) -> bool:
+	return distortion_enabled and distortion_settings.strength != 0 and (for_template or active_marker_type != MARKER_TYPE_FILL)
 
 func set_distortion_enabled(enabled: bool) -> void:
 	distortion_enabled = enabled
@@ -1661,24 +1665,30 @@ func get_distortion_seed(index: int = 0) -> int:
 		_pending_distortion_seeds.append(_new_distortion_seed())
 	return _pending_distortion_seeds[index]
 
-func advance_distortion_seed() -> void:
-	if distortion_random and has_active_distortion():
+func advance_distortion_seed(for_template: bool = false) -> void:
+	if distortion_random and has_active_distortion(for_template):
 		_pending_distortion_seeds = [_new_distortion_seed()]
 		if ui: ui.sync_distortion_controls()
 		if overlay: overlay.update()
 
 # Resolve the effect before mutating the map. Callers keep the resulting geometry for redo.
-func apply_active_distortion(data: Dictionary, map_rect = null, seed_index: int = 0) -> bool:
-	if not has_active_distortion() and not (distortion_enabled and active_marker_type == MARKER_TYPE_TEMPLATE and data.has("distortion")):
+func apply_active_distortion(data: Dictionary, map_rect = null, seed_index: int = 0, for_template: bool = false) -> bool:
+	if not has_active_distortion(for_template) and not (for_template and distortion_enabled and data.has("distortion")):
 		return true
 	var settings = distortion_settings.duplicate()
 	if distortion_random:
 		settings.seed = get_distortion_seed(seed_index)
-	var error = _distort_placement(data, map_rect, settings, seed_index)
-	if ui: ui.set_distortion_error(error)
+	var fit_strength = not for_template and active_marker_type == MARKER_TYPE_PATH and close_path_as_shape and data.marker_type == MARKER_TYPE_SHAPE
+	var error = _distort_placement(data, map_rect, settings, seed_index, fit_strength)
+	if ui:
+		var strength = data.get("distortion", {}).get("settings", {}).get("strength", 0.0)
+		if error.empty() and strength < settings.strength:
+			ui.set_distortion_error("Closed outline uses reduced strength (%.2f px)." % strength if strength > 0.0 else "Closed outline kept its original shape.", true)
+		else:
+			ui.set_distortion_error(error)
 	return error.empty()
 
-func _distort_placement(data: Dictionary, map_rect, settings: Dictionary, item_index: int) -> String:
+func _distort_placement(data: Dictionary, map_rect, settings: Dictionary, item_index: int, fit_strength: bool) -> String:
 	var base = []
 	var restore_base = settings.strength == 0
 	var closed = data.marker_type == MARKER_TYPE_SHAPE or data.get("path_closed", false)
@@ -1717,15 +1727,19 @@ func _distort_placement(data: Dictionary, map_rect, settings: Dictionary, item_i
 				points = data.marker_points
 		for point in points:
 			base.append(point - origin)
-	var input = [base, closed, settings]
+	var input = [base, closed, settings, fit_strength]
 	var cached = _distortion_cache.get(item_index, {})
 	if input != cached.get("input"):
-		var result = {"points": base, "error": ""} if restore_base else GeometryUtils.distort_marker(base, closed, settings)
+		var result = {"points": base, "error": ""} if restore_base else GeometryUtils.distort_marker(base, closed, settings, fit_strength)
 		cached = {"input": input, "result": result}
 		_distortion_cache[item_index] = cached
 	var result = cached.result
 	if result.error != "":
 		return result.error
+	if result.has("fitted_strength"):
+		settings = settings.duplicate()
+		settings.strength = result.fitted_strength
+		restore_base = settings.strength == 0.0
 	var world = []
 	for point in result.points:
 		var resolved = origin + point
@@ -2417,7 +2431,9 @@ func set_path_end_arrow(enabled):
 
 func set_close_path_as_shape(enabled: bool) -> void:
 	close_path_as_shape = enabled
-	if ui: ui.set_path_shape_error("")
+	if ui:
+		ui.set_path_shape_error("")
+		ui.update_overlap_panel_state()
 	if overlay: overlay.update()
 
 func set_angle(value):

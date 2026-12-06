@@ -8,6 +8,7 @@ extends Reference
 
 const CLASS_NAME = "GuidesLinesPlacement"
 const GuidesLinesHistory = preload("GuidesLinesHistory.gd")
+const PATH_CLOSE_DISTANCE = 30.0
 
 
 var tool = null  # Reference to GuidesLinesTool
@@ -36,7 +37,7 @@ func handle_path_placement(pos):
 
 	# Click near first point (minimum 3 points) — close the path
 	var first_point = tool.path_temp_points[0]
-	if final_pos.distance_to(first_point) < 30.0 and tool.path_temp_points.size() >= 3:
+	if final_pos.distance_to(first_point) < PATH_CLOSE_DISTANCE and tool.path_temp_points.size() >= 3:
 		var point_count = tool.path_temp_points.size()
 		if finalize_path_marker(true) and tool.LOGGER:
 			tool.LOGGER.info("Path closed with %d points" % [point_count])
@@ -95,6 +96,8 @@ func cancel_path_placement():
 	tool.path_placement_active = false
 	tool.path_temp_points = []
 	tool.path_preview_point = null
+	if tool._api_preview.has("draft"):
+		tool._api_preview.clear()
 	if tool.ui:
 		tool.ui.set_path_shape_error("")
 		tool.ui.set_distortion_wave_preview([])

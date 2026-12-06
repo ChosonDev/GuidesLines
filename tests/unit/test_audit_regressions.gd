@@ -313,6 +313,7 @@ func test_spiral_preview_cache_tracks_grid_settings_and_parametric_templates():
 
 func test_spiral_panel_signals_visibility_validation_and_type_memory():
 	make_panel()
+	tool.Enable()
 	tool.set_marker_type("Shape")
 	tool.ui.get_control("ShapeSubtypeSelector").emit_signal("item_selected", 6)
 	assert_true(tool.ui.get_control("SettingsPanel").is_a_parent_of(tool.ui.get_control("ShapeSpiralPanel")))
@@ -338,6 +339,21 @@ func test_spiral_panel_signals_visibility_validation_and_type_memory():
 	assert_false(tool.ui.get_control("ShapeSpiralError").visible)
 	tool.set_marker_type("Path")
 	tool.ui.get_control("PathSubtypeSelector").emit_signal("item_selected", 1)
+	var angle = tool.ui.get_control("PathSpiral_angle").get_line_edit()
+	angle.text = "90"
+	angle.emit_signal("text_entered", angle.text)
+	yield(get_tree(), "idle_frame")
+	assert_eq(tool.active_path_spiral.angle, 90.0)
+	assert_almost_eq(tool.spiral_result().points[0], Vector2(0, tool.active_path_spiral.inner_radius), Vector2(0.001, 0.001))
+	tool.Disable()
+	assert_true(api.acquire_top_bar("Choson.BuildingPlanner", {"disabled_marker_types": ["Line"], "hide_path_arrow": true}))
+	assert_true(angle.is_visible_in_tree())
+	angle.text = "180"
+	angle.emit_signal("text_entered", angle.text)
+	yield(get_tree(), "idle_frame")
+	assert_eq(tool.active_path_spiral.angle, 180.0)
+	assert_almost_eq(tool.spiral_result().points[0], Vector2(-tool.active_path_spiral.inner_radius, 0), Vector2(0.001, 0.001))
+	assert_true(api.release_top_bar("Choson.BuildingPlanner"))
 	tool.ui.get_control("PathSpiral_reverse").pressed = true
 	tool.ui.get_control("PathSpiral_clockwise").pressed = false
 	assert_true(tool.active_path_spiral.reverse)
@@ -575,6 +591,12 @@ func test_overlay_canvas_gate_tracks_layout_scale_visibility_and_dialogs():
 	assert_eq(tool.active_angle, 0.0, "Wheel must not bypass GUI dispatch in _input")
 	overlay.handle_content_input(wheel)
 	assert_eq(tool.active_angle, 1.0)
+	tool.set_marker_type("Path")
+	tool.set_path_subtype(1)
+	tool.set_spiral_value(90.0, "angle")
+	overlay.handle_content_input(wheel)
+	assert_eq(tool.active_path_spiral.angle, 95.0)
+	tool.set_marker_type("Line")
 	content.hide()
 	assert_false(overlay._is_mouse_over_canvas())
 	content.show()
